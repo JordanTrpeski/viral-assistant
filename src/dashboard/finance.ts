@@ -281,11 +281,28 @@ export class FinanceService {
     return findTransaction(await this.store.read(), id);
   }
 
+  /**
+   * A transaction date may be in the past (e.g. recording an expense after the fact) — the budget is month-based,
+   * so a past-dated expense simply belongs to its own month. Only a date outside a reasonable window (more than
+   * 10 years ago, or more than a year ahead) is refused, as a likely typo. The month-based budget model is
+   * unchanged (see assumptions 162–163).
+   */
+  private checkReasonableDate(date: IsoDate): void {
+    const today = localIsoDate(this.clock());
+    const [year, monthDay] = [today.slice(0, 4), today.slice(4)];
+    const earliest = `${String(Number(year) - 10).padStart(4, "0")}${monthDay}`;
+    const latest = `${String(Number(year) + 1).padStart(4, "0")}${monthDay}`;
+    if (date < earliest || date > latest) {
+      throw new ValidationError(`date ${date} is out of range: use a date within the last 10 years and no more than a year ahead`);
+    }
+  }
+
   async createTransaction(body: unknown): Promise<Transaction> {
     const input = requireObject(body);
     rejectUnknownFields(input, ["categoryId", "amountCents", "date", "note", "kind", "source"]);
     const amountCents = requirePositiveCents(input.amountCents);
     const date = requireDate(input.date);
+    this.checkReasonableDate(date);
     const note = optionalText(input.note, "note");
     const source = input.source === undefined ? "manual" : requireOneOf(input.source, ["manual", "groceries", "chat"] as const, "source");
     return this.store.update((document) => {
@@ -306,6 +323,7 @@ export class FinanceService {
     rejectUnknownFields(input, ["categoryId", "amountCents", "date", "note", "kind"]);
     const amountCents = input.amountCents === undefined ? undefined : requirePositiveCents(input.amountCents);
     const date = input.date === undefined ? undefined : requireDate(input.date);
+    if (date !== undefined) this.checkReasonableDate(date);
     const note = input.note === undefined ? undefined : optionalText(input.note, "note");
     return this.store.update((document) => {
       const transaction = findTransaction(document, id);
