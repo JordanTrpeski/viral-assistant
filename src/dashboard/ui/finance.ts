@@ -94,6 +94,10 @@ function addRow(context: AppContext, categories: Category[]): HTMLElement {
     const created = await api<Transaction>("POST", "/api/finance/transactions", { ...draft, amountCents });
     state.adding = false;
     state.editingId = created.id;
+    // Show the saved transaction in its own month. Without this, a past-dated (e.g. last-month) expense saved
+    // fine but was hidden by the current-month filter, so the form seemed to close and lose it. On a refused
+    // date the POST throws above, state.adding stays true, and the form stays open with the error toast.
+    state.month = monthOf(created.date);
   });
   const kind = (): string => typeLabel[categories.find((category) => category.id === draft.categoryId)?.kind ?? "flexible"];
   const type = h("span", { class: "type" }, kind());

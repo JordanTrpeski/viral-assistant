@@ -4,6 +4,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { monthBudget, proratedWeeklyTarget, weekBudget } from "../src/dashboard/budget.js";
 import { validateDashboardConfig } from "../src/dashboard/config.js";
+import { ValidationError } from "../src/dashboard/errors.js";
 import type { Category, Transaction } from "../src/dashboard/finance.js";
 import { financeSummary } from "../src/dashboard/summary.js";
 import { openFinance, rawRequest, withServer, withTempDir } from "./dashboard-helpers.js";
@@ -209,5 +210,37 @@ test("routes: the page, stylesheet and compiled browser modules are served; noth
     assert.match(script.headers.get("content-type") ?? "", /javascript/);
     assert.equal((await call("GET", "/assets/ui/../../server.js")).status, 404);
     assert.equal((await call("GET", "/package.json")).status, 404);
+  });
+});
+
+test("expense date: a past date saves whether it is earlier this month or last month", async () => {
+  await withTempDir(async (directory) => {
+    const finance = openFinance(directory, "2026-11-15");
+    const thisMonth = await finance.createTransaction({ categoryId: "groceries", amountCents: 1_200, date: "2026-11-02" });
+    const lastMonth = await finance.createTransaction({ categoryId: "groceries", amountCents: 3_400, date: "2026-10-20" });
+    assert.equal(thisMonth.date, "2026-11-02");
+    assert.equal(lastMonth.date, "2026-10-20");
+
+    // Each lands in its own month's list — the current-month filter is why a last-month expense is not shown
+    // until the UI switches to that month after saving.
+    const november = await finance.listTransactions({ month: "2026-11" });
+    const october = await finance.listTransactions({ month: "2026-10" });
+    assert.ok(november.some((transaction) => transaction.id === thisMonth.id));
+    assert.ok(october.some((transaction) => transaction.id === lastMonth.id));
+    assert.ok(!november.some((transaction) => transaction.id === lastMonth.id), "the last-month expense is not in November");
+  });
+});
+
+test("expense date: a genuinely out-of-range date is refused with a clear message (form stays open)", async () => {
+  await withTempDir(async (directory) => {
+    const finance = openFinance(directory, "2026-11-15");
+    await assert.rejects(
+      finance.createTransaction({ categoryId: "groceries", amountCents: 500, date: "2006-01-01" }),
+      (error: unknown) => { assert.ok(error instanceof ValidationError); assert.match((error as Error).message, /out of range/); return true; }
+    );
+    await assert.rejects(finance.createTransaction({ categoryId: "groceries", amountCents: 500, date: "2028-06-01" }), ValidationError, "more than a year ahead is refused");
+    // A date within the reasonable window (up to a year ahead) is accepted.
+    const ahead = await finance.createTransaction({ categoryId: "groceries", amountCents: 500, date: "2027-06-01" });
+    assert.equal(ahead.date, "2027-06-01");
   });
 });
