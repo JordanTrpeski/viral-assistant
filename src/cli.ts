@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { generateCheckpoint } from "./checkpoint.js";
 import { loadProjectContext } from "./context.js";
@@ -214,12 +215,41 @@ async function main(): Promise<void> {
     if (!Number.isSafeInteger(port) || port < 0 || port > 65_535) throw new Error("--port must be an integer from 0 to 65535");
     const dataDir = resolve(root, option("--data-dir") ?? ".viral");
     const localModel = await createLocalModel(root);
-    const server = await startDashboardServer(createDashboardContext({ dataDir, budgetStepCents: config.budgetStepCents, chatMaxAmountCents: config.chatMaxAmountCents, localModel, chat: { model: config.model, timeoutMs: config.timeoutMs, proposerEnabled: config.proposerEnabled } }), config.host, port);
-    const shutdown = (): void => { void server.stop().then(() => process.exit(0)); };
+    const dashboardContext = createDashboardContext({ dataDir, budgetStepCents: config.budgetStepCents, chatMaxAmountCents: config.chatMaxAmountCents, localModel, chat: { model: config.model, timeoutMs: config.timeoutMs, proposerEnabled: config.proposerEnabled } });
+    const server = await startDashboardServer(dashboardContext, config.host, port);
+    // Phase 6: purge the trash (local only; the linked Google event is removed on the next sync) at startup and
+    // hourly. This is not a background Google sync — it never calls Google.
+    void dashboardContext.calendar.purgeExpired().catch(() => undefined);
+    const purgeTimer = setInterval(() => { void dashboardContext.calendar.purgeExpired().catch(() => undefined); }, 60 * 60 * 1000);
+    purgeTimer.unref();
+    const shutdown = (): void => { clearInterval(purgeTimer); void server.stop().then(() => process.exit(0)); };
     process.once("SIGINT", shutdown);
     process.once("SIGTERM", shutdown);
     const shown = server.host.includes(":") ? `[${server.host}]` : server.host;
+    // Temporary phase-2 diagnostic: the commit the running build was compiled from, to confirm it is the latest.
+    let commit = "unknown";
+    try { commit = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, encoding: "utf8" }).trim(); } catch { /* not a git checkout */ }
+    console.log(`Viral dashboard build commit: ${commit}`);
     console.log(`Viral dashboard on http://${shown}:${server.port} (loopback only; data in ${dataDir})`);
+    // Phase 4: one-off migration of the old data into the new calendar store. Runs once (recorded in the store),
+    // safe to re-run, and never fatal. Then phase 3: one read-only sync when Google is connected.
+    void (async () => {
+      try {
+        const migration = await dashboardContext.calendarMigration.run();
+        if (!migration.alreadyDone) console.log(`[calendar] migrated old data: ${migration.reminders} reminders, ${migration.tasks} tasks, ${migration.exported} exported.`);
+        // Phase 5b: collapse old deadline date ranges to a single due date (once, recorded in the store).
+        const deadlines = await dashboardContext.deadlineMigration.run();
+        if (!deadlines.alreadyDone) console.log(`[calendar] collapsed ${deadlines.touched} deadline date range(s) to a single due date.`);
+      } catch (error) { console.error(`[calendar] migration failed: ${(error as Error).message}`); }
+      try {
+        if (!(await dashboardContext.googleCalendar.status()).connected) return;
+        const result = await dashboardContext.calendarSync.syncAll();
+        console.log(`[calendar] startup sync: ${result.line}`);
+        // Phase 5: also reconcile the writable target (push/pull). Only runs when a target is set; never the primary by default.
+        const twoWay = await dashboardContext.twoWaySync.reconcile();
+        console.log(`[calendar] startup push/pull: ${twoWay.line}`);
+      } catch (error) { console.error(`[calendar] startup sync failed: ${(error as Error).message}`); }
+    })();
   } else if (command === "summary") {
     const daysArg = process.argv[3];
     const days = daysArg && !daysArg.startsWith("--") ? Number(daysArg) : 1;

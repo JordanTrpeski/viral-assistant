@@ -2,6 +2,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { monthBudget, weekBudget, weeklyAllowanceBudget } from "./budget.js";
 import { buildCalendar, itemsInWindow } from "./calendar.js";
+import { GoogleCalendarConnection, GoogleClientMissingError, ReconnectRequiredError } from "./calendar/google.js";
+import { CalendarService } from "./calendar/service.js";
+import { emptyEventsDocument, upcomingEvents, validateEventsDocument, type EventsDocument } from "./calendar/events.js";
+import { CalendarSync } from "./calendar/sync.js";
+import { DeadlineRangeMigration, OrganiseMigration } from "./calendar/migrate.js";
+import { registerCalendarAppRoutes } from "./calendar/app-routes.js";
+import { TwoWaySync, emptyConflictsDocument, emptyLinksDocument, validateConflictsDocument, validateLinksDocument, type ConflictsDocument, type LinksDocument } from "./calendar/twoway.js";
+import { JsonDocumentStore } from "./store.js";
 import { ChatService } from "./chat.js";
 import { OllamaProposer } from "./commands/ollama.js";
 import { PlaceholderProposer, type Proposer } from "./commands/proposer.js";
@@ -28,6 +36,15 @@ export interface DashboardContext {
   reminders: RemindersService;
   chat: ChatService;
   organise: OrganiseService;
+  googleCalendar: GoogleCalendarConnection;
+  calendar: CalendarService;
+  calendarEvents: JsonDocumentStore<EventsDocument>;
+  calendarSync: CalendarSync;
+  calendarMigration: OrganiseMigration;
+  deadlineMigration: DeadlineRangeMigration;
+  calendarLinks: JsonDocumentStore<LinksDocument>;
+  calendarConflicts: JsonDocumentStore<ConflictsDocument>;
+  twoWaySync: TwoWaySync;
   budgetStepCents: number;
   clock: () => Date;
   startedAt: Date;
@@ -56,6 +73,20 @@ export function createDashboardContext(options: DashboardOptions): DashboardCont
     ?? (options.localModel && options.chat && options.chat.proposerEnabled
       ? new OllamaProposer(options.localModel, { model: options.chat.model, timeoutMs: options.chat.timeoutMs }, async () => (await finance.snapshot()).categories)
       : new PlaceholderProposer());
+  const calendarDir = join(options.dataDir, "calendar");
+  const calendar = new CalendarService(join(calendarDir, "store.json"), { clock });
+  const googleCalendar = new GoogleCalendarConnection(calendarDir, { now: clock });
+  const calendarEvents = new JsonDocumentStore<EventsDocument>(join(calendarDir, "events.json"), validateEventsDocument, emptyEventsDocument);
+  const calendarSync = new CalendarSync(googleCalendar, calendarEvents, { clock, zone: async () => (await calendar.getSettings()).timeZone });
+  const calendarMigration = new OrganiseMigration(calendar.store, {
+    dashboardReminders: join(options.dataDir, "dashboard", "reminders.json"),
+    organiseItems: join(options.dataDir, "dashboard", "organise", "items.json"),
+    exported: join(calendarDir, "exported-old-organise.json")
+  }, { clock });
+  const deadlineMigration = new DeadlineRangeMigration(calendar.store, { clock });
+  const calendarLinks = new JsonDocumentStore<LinksDocument>(join(calendarDir, "links.json"), validateLinksDocument, emptyLinksDocument);
+  const calendarConflicts = new JsonDocumentStore<ConflictsDocument>(join(calendarDir, "conflicts.json"), validateConflictsDocument, emptyConflictsDocument);
+  const twoWaySync = new TwoWaySync(googleCalendar, calendar, calendarEvents, calendarLinks, calendarConflicts, { clock, zone: async () => (await calendar.getSettings()).timeZone });
   return {
     finance,
     groceries: GroceriesService.open(join(options.dataDir, "dashboard"), financePortFor(finance), { clock }),
@@ -64,6 +95,15 @@ export function createDashboardContext(options: DashboardOptions): DashboardCont
       clock, finance, proposer, ...(options.chatMaxAmountCents ? { maxAmountCents: options.chatMaxAmountCents } : {})
     }),
     organise: new OrganiseService(join(options.dataDir, "dashboard", "organise"), { clock }),
+    googleCalendar,
+    calendar,
+    calendarEvents,
+    calendarSync,
+    calendarMigration,
+    deadlineMigration,
+    calendarLinks,
+    calendarConflicts,
+    twoWaySync,
     budgetStepCents: options.budgetStepCents,
     clock,
     startedAt: clock()
@@ -203,6 +243,41 @@ export function registerChatRoutes(router: Router, context: DashboardContext): v
   router.add("POST", "/api/chat/undo/:token", ({ params }) => chat.undo(params.token!), 200);
 }
 
+export function registerGoogleCalendarRoutes(router: Router, context: DashboardContext): void {
+  const google = context.googleCalendar;
+  router.add("GET", "/api/calendar/google/status", () => google.status());
+  router.add("POST", "/api/calendar/google/connect", async () => {
+    try { return await google.connect(); }
+    catch (error) {
+      if (error instanceof GoogleClientMissingError) throw new ValidationError(error.message);
+      if (error instanceof ReconnectRequiredError) throw new ValidationError(error.message);
+      throw error;
+    }
+  }, 200);
+  router.add("POST", "/api/calendar/google/disconnect", async () => { await google.disconnect(); return google.status(); }, 200);
+  router.add("GET", "/api/calendar/google/calendars", async () => {
+    try { return { calendars: await google.listCalendars() }; }
+    catch (error) {
+      if (error instanceof ReconnectRequiredError) return { reconnect: true, error: error.message, calendars: [] };
+      if (error instanceof GoogleClientMissingError) return { clientPresent: false, error: error.message, calendars: [] };
+      throw error;
+    }
+  });
+  // Sync now does both directions (phase 5): read-only pull of every calendar, then two-way reconcile of the target.
+  router.add("POST", "/api/calendar/google/sync", async () => {
+    const readOnly = await context.calendarSync.syncAll();
+    const twoWay = await context.twoWaySync.reconcile();
+    return { ...twoWay, readOnly: readOnly.line, lastSync: readOnly.lastSync, reconnect: readOnly.reconnect || twoWay.reconnect };
+  }, 200);
+
+  router.add("GET", "/api/calendar/google/events", async ({ query }) => {
+    const requested = Number(query.get("days") ?? 7);
+    const days = Number.isSafeInteger(requested) ? Math.min(60, Math.max(1, requested)) : 7;
+    const document = await context.calendarEvents.read();
+    return { lastSync: document.lastSync, days, events: upcomingEvents(document, today(context), days) };
+  });
+}
+
 export function registerOverviewRoutes(router: Router, context: DashboardContext): void {
   router.add("GET", "/api/overview", async () => {
     const date = today(context);
@@ -230,6 +305,8 @@ export function createRouter(context: DashboardContext): Router {
   registerReminderRoutes(router, context);
   registerChatRoutes(router, context);
   registerOrganiseRoutes(router, context.organise);
+  registerGoogleCalendarRoutes(router, context);
+  registerCalendarAppRoutes(router, context);
   return router;
 }
 
