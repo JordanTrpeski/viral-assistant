@@ -22,9 +22,6 @@ import { colourCategories, isColourCategory, type ColourCategory } from "./share
 import { localIsoDate, monthOf } from "./shared/dates.js";
 import { nextSevenDays, reminderPanel } from "./overview.js";
 import { reminderTimelineItems, RemindersService, type ReminderStatus } from "./reminders.js";
-import { organiseReminderTimelineItems } from "./organise/reminders.js";
-import { registerOrganiseRoutes } from "./organise/routes.js";
-import { OrganiseService } from "./organise/service.js";
 import { financeSummary } from "./summary.js";
 import { prepareEntries, transactionTimelineItems, type TimelineItem } from "./timeline.js";
 import { requireDate, requireMonth, requirePositiveInteger } from "./validation.js";
@@ -35,7 +32,6 @@ export interface DashboardContext {
   groceries: GroceriesService;
   reminders: RemindersService;
   chat: ChatService;
-  organise: OrganiseService;
   googleCalendar: GoogleCalendarConnection;
   calendar: CalendarService;
   calendarEvents: JsonDocumentStore<EventsDocument>;
@@ -94,7 +90,6 @@ export function createDashboardContext(options: DashboardOptions): DashboardCont
     chat: new ChatService(join(options.dataDir, "dashboard", "chat"), {
       clock, finance, proposer, ...(options.chatMaxAmountCents ? { maxAmountCents: options.chatMaxAmountCents } : {})
     }),
-    organise: new OrganiseService(join(options.dataDir, "dashboard", "organise"), { clock }),
     googleCalendar,
     calendar,
     calendarEvents,
@@ -192,8 +187,7 @@ export async function timelineItems(context: DashboardContext): Promise<Timeline
   const date = today(context);
   const items = [
     ...transactionTimelineItems(await context.finance.snapshot(), date),
-    ...reminderTimelineItems(await context.reminders.list()),
-    ...organiseReminderTimelineItems(await context.organise.listItems({ type: "reminder" }))
+    ...reminderTimelineItems(await context.reminders.list())
   ];
   return [...items, ...prepareEntries(items, date)];
 }
@@ -304,7 +298,6 @@ export function createRouter(context: DashboardContext): Router {
   registerOverviewRoutes(router, context);
   registerReminderRoutes(router, context);
   registerChatRoutes(router, context);
-  registerOrganiseRoutes(router, context.organise);
   registerGoogleCalendarRoutes(router, context);
   registerCalendarAppRoutes(router, context);
   return router;
