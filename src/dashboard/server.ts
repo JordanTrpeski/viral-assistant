@@ -275,8 +275,11 @@ export function registerGoogleCalendarRoutes(router: Router, context: DashboardC
 }
 
 export function registerOverviewRoutes(router: Router, context: DashboardContext): void {
-  router.add("GET", "/api/overview", async () => {
+  router.add("GET", "/api/overview", async ({ query }) => {
     const date = today(context);
+    // The weekly budget card can navigate weeks: `weekDate` is any date in the focused Monday–Sunday week (defaults
+    // to today = the current week). Everything else (today, next 7 days, reminders, the month budget) stays on today.
+    const weekDate = query.get("weekDate") ? requireDate(query.get("weekDate")!) : date;
     const items = await timelineItems(context);
     const document = await context.finance.snapshot();
     return {
@@ -284,9 +287,9 @@ export function registerOverviewRoutes(router: Router, context: DashboardContext
       nextSevenDays: nextSevenDays(items, date),
       reminders: reminderPanel(items, date),
       // Read-only on the Overview: no stepCents, so the budget widget exposes no edit control. Targets are edited in
-      // Finance. The week view uses the same daily-rate allowance as the Budget tab (spread categories only); the
-      // month view keeps every category.
-      budget: { date, month: monthBudget(document, monthOf(date)), weekly: weeklyAllowanceBudget(document, date) }
+      // Finance. The week view uses the same daily-rate allowance as the Budget tab (spread categories only, month-cut);
+      // the month view keeps every category. The budget model and its figures are unchanged — only the week shown moves.
+      budget: { date, month: monthBudget(document, monthOf(date)), weekly: weeklyAllowanceBudget(document, weekDate) }
     };
   });
 }

@@ -339,3 +339,7 @@ a.button { display: inline-block; text-decoration: none; padding: 6px 12px; bord
 .week-picker .week-label { min-width: 120px; background: none; border: 1px solid transparent; }
 .week-picker.active .week-label, .toolbar input[type="month"].active { border-color: var(--accent); }
 .week-picker .step { padding: 2px 8px; }
+
+.week-nav { display: inline-flex; align-items: center; gap: 4px; margin: 4px 0 8px; }
+.week-nav .week-label { min-width: 110px; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; }
+.week-nav .step { padding: 2px 8px; }

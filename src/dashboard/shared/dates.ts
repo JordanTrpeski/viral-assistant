@@ -52,6 +52,13 @@ export function monthOf(iso: IsoDate): IsoMonth {
   return iso.slice(0, 7);
 }
 
+const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** A Monday–Sunday week as a date range, e.g. "30 Nov – 6 Dec" or (across years) "28 Dec – 3 Jan". No numbers. */
+export function formatWeekRange(start: IsoDate, end: IsoDate): string {
+  const day = (iso: IsoDate): string => { const [, m, d] = iso.split("-").map(Number) as [number, number, number]; return `${d} ${MONTHS_SHORT[m - 1]}`; };
+  return `${day(start)} – ${day(end)}`;
+}
+
 export function firstOfMonth(month: IsoMonth): IsoDate {
   return `${month}-01`;
 }

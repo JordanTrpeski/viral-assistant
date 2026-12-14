@@ -2,7 +2,7 @@
 // The chat pane is parked for the calendar-v2 rebuild (code kept in ./chat.js); see docs/design/calendar-v2.md.
 import type { ReminderPanelItem } from "../overview.js";
 import { colourInfo } from "../shared/colours.js";
-import { daysBetween } from "../shared/dates.js";
+import { addDays, daysBetween, formatWeekRange } from "../shared/dates.js";
 import { formatCents } from "../shared/money.js";
 import type { TimelineItem } from "../timeline.js";
 import { api, type AppContext } from "./api.js";
@@ -17,7 +17,8 @@ interface OverviewResponse {
   budget: OverviewBudget;
 }
 
-const state: { budget: "week" | "month" } = { budget: "week" };
+// `week` is any date in the focused Monday–Sunday week (null = the current week). The month view is unchanged.
+const state: { budget: "week" | "month"; week: string | null } = { budget: "week", week: null };
 const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 function dayLabel(date: string, today: string): string {
@@ -55,16 +56,24 @@ function remindersPanel(context: AppContext, data: OverviewResponse): HTMLElemen
 function budgetPanel(context: AppContext, data: OverviewResponse): HTMLElement {
   const toggle = (mode: "week" | "month", label: string): HTMLElement =>
     h("button", { class: `chip${state.budget === mode ? " active" : ""}`, onclick: () => { state.budget = mode; void context.refresh(); } }, label);
+  const weekly = data.budget.weekly;
+  const setWeek = (date: string | null): void => { state.week = date; void context.refresh(); };
+  // ‹ label › to move a Monday–Sunday week at a time (across month/year boundaries); the label is the date range.
+  const weekNav = h("div", { class: "week-nav" },
+    h("button", { class: "step", "aria-label": "Previous week", onclick: () => setWeek(addDays(weekly.start, -7)) }, "‹"),
+    h("button", { class: "week-label", title: "Monday–Sunday week; click for the current week", onclick: () => setWeek(null) }, formatWeekRange(weekly.start, weekly.end)),
+    h("button", { class: "step", "aria-label": "Next week", onclick: () => setWeek(addDays(weekly.start, 7)) }, "›"));
   return h("section", { class: "panel" },
     h("div", { class: "panel-head" },
       h("h3", {}, "Budget"),
       h("div", { class: "chip-group" }, toggle("week", "This week"), toggle("month", "This month")),
       h("a", { class: "small", href: "#/finance" }, "Open Finance")),
-    state.budget === "week" ? weekView(data.budget.weekly) : monthView(data.budget.month));
+    state.budget === "week" ? h("div", {}, weekNav, weekView(weekly)) : monthView(data.budget.month));
 }
 
 export async function renderOverview(container: HTMLElement, context: AppContext): Promise<void> {
-  const [calendar, data] = await Promise.all([renderCalendar(context), api<OverviewResponse>("GET", "/api/overview")]);
+  const url = state.week ? `/api/overview?weekDate=${state.week}` : "/api/overview";
+  const [calendar, data] = await Promise.all([renderCalendar(context), api<OverviewResponse>("GET", url)]);
   container.replaceChildren(h("div", { class: "overview" },
     calendar,
     h("div", { class: "right-column" },

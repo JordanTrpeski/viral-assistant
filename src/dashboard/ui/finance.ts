@@ -1,7 +1,8 @@
 // Finance module: summary cards, Transactions / Budget / Categories tabs.
 import type { Category, Transaction } from "../finance.js";
 import type { FinanceSummary } from "../summary.js";
-import { addDays, mondayOf, monthOf } from "../shared/dates.js";
+import { addDays, formatWeekRange, mondayOf, monthOf } from "../shared/dates.js";
+export { formatWeekRange }; // re-exported for callers/tests that import it from here
 import { formatCents, parseEuroToCents } from "../shared/money.js";
 import { budgetStatus } from "../shared/budget-status.js";
 import { api, save, type AppContext } from "./api.js";
@@ -18,12 +19,6 @@ export const state: { tab: Tab; filter: Filter; range: "month" | "week"; month: 
   tab: "transactions", filter: "all", range: "week", month: null, week: null, editingId: null, adding: false
 };
 
-const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-/** A Monday–Sunday week as a date range, e.g. "30 Nov – 6 Dec" or (across years) "28 Dec – 3 Jan". No numbers. */
-export function formatWeekRange(monday: string, sunday: string): string {
-  const day = (iso: string): string => { const [, m, d] = iso.split("-").map(Number) as [number, number, number]; return `${d} ${MONTHS_SHORT[m - 1]}`; };
-  return `${day(monday)} – ${day(sunday)}`;
-}
 
 // "Flexible" is shown as "Expense" everywhere (stored value stays "flexible"). "Fixed" keeps its label for the
 // few places a pre-existing fixed category is still displayed, but it is no longer offered in the type dropdown.

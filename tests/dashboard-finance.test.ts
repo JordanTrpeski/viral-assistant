@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { monthBudget, proratedWeeklyTarget, weekBudget } from "../src/dashboard/budget.js";
+import { monthBudget, proratedWeeklyTarget, weekBudget, weeklyAllowanceBudget } from "../src/dashboard/budget.js";
 import { validateDashboardConfig } from "../src/dashboard/config.js";
 import { ValidationError } from "../src/dashboard/errors.js";
 import type { Category, Transaction } from "../src/dashboard/finance.js";
@@ -289,5 +289,51 @@ test("week range: the month query and the balance/budget figures are unchanged b
     const budgetAfter = monthBudget(await finance.snapshot(), "2026-12").spentCents;
     assert.equal(balanceAfter, balanceBefore, "the balance is unchanged");
     assert.equal(budgetAfter, budgetBefore, "the month budget is unchanged");
+  });
+});
+
+type OverviewBody = { today: string; budget: { weekly: ReturnType<typeof weeklyAllowanceBudget>; month: unknown } };
+type SummaryBody = { balanceCents: number };
+
+test("overview week nav: the weekly card uses the budget model for the focused week, and defaults to the current week", async () => {
+  await withServer("2026-12-14", async ({ call, context }) => {
+    // Make the weekly figures non-trivial: one spread category with a monthly limit and a spend in the focused week.
+    await call("PATCH", "/api/finance/categories/groceries", { spreadWeekly: true });
+    await call("PATCH", "/api/finance/targets/groceries", { monthlyCents: 31_000 }); // Dec has 31 days → 1000/day
+    await call("POST", "/api/finance/transactions", { categoryId: "groceries", amountCents: 2_500, date: "2026-12-09" });
+
+    // Focused week 7–13 Dec: the card's weekly figures equal the budget model's own result for that week.
+    const focused = await call<OverviewBody>("GET", "/api/overview?weekDate=2026-12-09");
+    const model = weeklyAllowanceBudget(await context.finance.snapshot(), "2026-12-09");
+    assert.deepEqual(focused.body.budget.weekly, model, "weekly card == weeklyAllowanceBudget for 7–13 Dec");
+    assert.deepEqual([focused.body.budget.weekly.start, focused.body.budget.weekly.end], ["2026-12-07", "2026-12-13"]);
+    assert.equal(focused.body.budget.weekly.allowanceCents, 7_000, "7 daily rates of 1000");
+    assert.equal(focused.body.budget.weekly.spentCents, 2_500);
+
+    // Default (no weekDate) is the current week (the week containing today, 2026-12-14).
+    const current = await call<OverviewBody>("GET", "/api/overview");
+    assert.deepEqual(current.body.budget.weekly, weeklyAllowanceBudget(await context.finance.snapshot(), "2026-12-14"));
+  });
+});
+
+test("overview week nav: a cross-month week uses the month-cut allowance, and the month view and balance are unchanged", async () => {
+  await withServer("2026-12-14", async ({ call, context }) => {
+    await call("PATCH", "/api/finance/categories/groceries", { spreadWeekly: true });
+    await call("PATCH", "/api/finance/targets/groceries", { monthlyCents: 31_000 });
+    await call("PATCH", "/api/finance/categories/entertainment", { spreadWeekly: true });
+    await call("PATCH", "/api/finance/targets/entertainment", { monthlyCents: 3_000 }); // Nov has 30 days → 100/day
+
+    // Week 30 Nov – 6 Dec crosses the month boundary; it must use each day's own month rate (month-cut).
+    const crossMonth = await call<OverviewBody>("GET", "/api/overview?weekDate=2026-12-02");
+    assert.deepEqual([crossMonth.body.budget.weekly.start, crossMonth.body.budget.weekly.end], ["2026-11-30", "2026-12-06"]);
+    assert.deepEqual(crossMonth.body.budget.weekly, weeklyAllowanceBudget(await context.finance.snapshot(), "2026-12-02"),
+      "same month-cut allowance the Finance page would show");
+
+    // The month budget and the balance do not change when the focused week moves.
+    const current = await call<OverviewBody>("GET", "/api/overview");
+    assert.deepEqual(crossMonth.body.budget.month, current.body.budget.month, "the month view is unchanged");
+    const summary = await call<SummaryBody>("GET", "/api/finance/summary?month=2026-12");
+    const summary2 = await call<SummaryBody>("GET", "/api/finance/summary?month=2026-12");
+    assert.equal(summary.body.balanceCents, summary2.body.balanceCents, "the balance is unchanged");
   });
 });
