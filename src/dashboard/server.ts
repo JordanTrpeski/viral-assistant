@@ -137,7 +137,9 @@ export function registerFinanceRoutes(router: Router, context: DashboardContext)
   router.add("GET", "/api/finance/transactions", ({ query }) => {
     const month = query.get("month");
     const type = query.get("type");
-    return finance.listTransactions({ ...(month ? { month } : {}), ...(type ? { type: type as TransactionFilter } : {}) });
+    const from = query.get("from");
+    const to = query.get("to");
+    return finance.listTransactions({ ...(month ? { month } : {}), ...(type ? { type: type as TransactionFilter } : {}), ...(from ? { from } : {}), ...(to ? { to } : {}) });
   });
   router.add("POST", "/api/finance/transactions", ({ body }) => finance.createTransaction(body));
   router.add("GET", "/api/finance/transactions/:id", ({ params }) => finance.getTransaction(params.id!));

@@ -1,7 +1,7 @@
 // Finance module: summary cards, Transactions / Budget / Categories tabs.
 import type { Category, Transaction } from "../finance.js";
 import type { FinanceSummary } from "../summary.js";
-import { monthOf } from "../shared/dates.js";
+import { addDays, mondayOf, monthOf } from "../shared/dates.js";
 import { formatCents, parseEuroToCents } from "../shared/money.js";
 import { budgetStatus } from "../shared/budget-status.js";
 import { api, save, type AppContext } from "./api.js";
@@ -11,9 +11,19 @@ import { focusKey, h } from "./dom.js";
 type Tab = "transactions" | "budget" | "categories";
 type Filter = "all" | "fixed" | "flexible" | "income";
 
-export const state: { tab: Tab; filter: Filter; month: string | null; editingId: string | null; adding: boolean } = {
-  tab: "transactions", filter: "all", month: null, editingId: null, adding: false
+// The transactions list can be viewed by month (as before) or by a Monday–Sunday week (phase: week navigation).
+// `week` is the Monday (YYYY-MM-DD) of the focused week; `range` says which picker is active. The budget's
+// month-cut week model is separate and unchanged.
+export const state: { tab: Tab; filter: Filter; range: "month" | "week"; month: string | null; week: string | null; editingId: string | null; adding: boolean } = {
+  tab: "transactions", filter: "all", range: "week", month: null, week: null, editingId: null, adding: false
 };
+
+const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** A Monday–Sunday week as a date range, e.g. "30 Nov – 6 Dec" or (across years) "28 Dec – 3 Jan". No numbers. */
+export function formatWeekRange(monday: string, sunday: string): string {
+  const day = (iso: string): string => { const [, m, d] = iso.split("-").map(Number) as [number, number, number]; return `${d} ${MONTHS_SHORT[m - 1]}`; };
+  return `${day(monday)} – ${day(sunday)}`;
+}
 
 // "Flexible" is shown as "Expense" everywhere (stored value stays "flexible"). "Fixed" keeps its label for the
 // few places a pre-existing fixed category is still displayed, but it is no longer offered in the type dropdown.
@@ -110,10 +120,11 @@ export function addRow(context: AppContext, categories: Category[]): HTMLElement
       const created = await api<Transaction>("POST", "/api/finance/transactions", { date: draft.date, categoryId: draft.categoryId, note: draft.note, amountCents });
       state.adding = false;
       state.editingId = created.id;
-      // Keep the month-follow fix: show the saved transaction in its own month (a past-dated expense would
-      // otherwise be hidden by the current-month filter). On a refused date the POST throws, state.adding stays
-      // true, and the form stays open with the error toast.
+      // Follow the saved transaction's period so it is shown (a past-dated expense would otherwise be hidden by
+      // the current month/week filter). Set both so whichever picker is active reveals it. On a refused date the
+      // POST throws, state.adding stays true, and the form stays open with the error toast.
       state.month = monthOf(created.date);
+      state.week = mondayOf(created.date);
     });
   };
 
@@ -138,21 +149,38 @@ export function addRow(context: AppContext, categories: Category[]): HTMLElement
 }
 
 async function transactionsTab(context: AppContext, categories: Category[]): Promise<HTMLElement> {
-  const month = state.month ?? monthOf(context.today);
-  const transactions = await api<Transaction[]>("GET", `/api/finance/transactions?month=${month}&type=${state.filter}`);
+  // Week mode (default): a Monday–Sunday range that may cross a month boundary. Month mode: a single calendar
+  // month, exactly as before. Both pickers stay visible; using one activates its mode.
+  const monday = state.week ?? mondayOf(context.today);
+  const sunday = addDays(monday, 6);
+  const month = state.month ?? (state.range === "week" ? monthOf(monday) : monthOf(context.today));
+  const query = state.range === "week"
+    ? `from=${monday}&to=${sunday}&type=${state.filter}`
+    : `month=${month}&type=${state.filter}`;
+  const transactions = await api<Transaction[]>("GET", `/api/finance/transactions?${query}`);
+
   const filters = (["all", "fixed", "flexible", "income"] as const).map((filter) =>
     h("button", { class: `chip${state.filter === filter ? " active" : ""}`, onclick: () => { state.filter = filter; void context.refresh(); } }, filter === "all" ? "All" : typeLabel[filter]));
+
+  const stepWeek = (delta: number): void => { state.range = "week"; state.week = addDays(monday, delta * 7); void context.refresh(); };
+  const weekPicker = h("span", { class: `week-picker${state.range === "week" ? " active" : ""}` },
+    h("button", { class: "step", "aria-label": "Previous week", onclick: () => stepWeek(-1) }, "‹"),
+    h("button", { class: "week-label", title: "Monday–Sunday week; click for the current week", onclick: () => { state.range = "week"; state.week = null; void context.refresh(); } }, formatWeekRange(monday, sunday)),
+    h("button", { class: "step", "aria-label": "Next week", onclick: () => stepWeek(1) }, "›"));
+
   const rows = transactions.map((transaction) => (state.editingId === transaction.id ? editRow : viewRow)(context, transaction, categories));
+  const emptyText = state.range === "week" ? "No transactions for this week and filter." : "No transactions for this month and filter.";
   return h("div", {},
     h("div", { class: "toolbar" },
       ...filters,
-      h("input", { type: "month", value: month, "aria-label": "Month", onchange: (event: Event) => { state.month = (event.target as HTMLInputElement).value || null; void context.refresh(); } }),
+      weekPicker,
+      h("input", { type: "month", value: month, "aria-label": "Month", class: state.range === "month" ? "active" : "", onchange: (event: Event) => { const value = (event.target as HTMLInputElement).value; state.range = "month"; state.month = value || null; void context.refresh(); } }),
       h("span", { class: "spacer" }),
       h("button", { class: "primary", onclick: () => { state.adding = true; state.editingId = null; void context.refresh().then(() => document.querySelector<HTMLElement>("[data-focus='new:amount']")?.focus()); } }, "+ Add transaction")),
     h("table", { class: "grid-table" },
       h("thead", {}, h("tr", {}, ...["Date", "Category", "Type", "Note", "Amount", "Actions"].map((label) => h("th", label === "Amount" ? { class: "num" } : {}, label)))),
       h("tbody", {}, state.adding ? addRow(context, categories) : null, ...rows,
-        rows.length || state.adding ? null : h("tr", {}, h("td", { colspan: 6, class: "empty" }, "No transactions for this month and filter.")))));
+        rows.length || state.adding ? null : h("tr", {}, h("td", { colspan: 6, class: "empty" }, emptyText)))));
 }
 
 async function budgetTab(context: AppContext, _categories: Category[]): Promise<HTMLElement> {

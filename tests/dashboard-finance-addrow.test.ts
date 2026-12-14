@@ -40,7 +40,7 @@ const fetchCalls: FetchCall[] = [];
   };
 
 // Import AFTER the shims are in place (the module reads document/fetch only at call time, but be safe).
-const { addRow, state } = await import("../src/dashboard/ui/finance.js");
+const { addRow, state, formatWeekRange } = await import("../src/dashboard/ui/finance.js");
 
 const categories = [
   { id: "salary", name: "Salary", kind: "income" as const },
@@ -114,4 +114,9 @@ test("add form: Done with no amount creates nothing and asks for an amount", asy
   assert.equal(fetchCalls.length, 0, "no amount, no create");
   assert.ok(ctx.notes.some((note) => /amount/i.test(note)), "it asks for an amount");
   assert.equal(state.adding, true, "the form stays open");
+});
+
+test("week picker: labels a Monday-Sunday week by its date range, including across a year boundary", () => {
+  assert.equal(formatWeekRange("2026-11-30", "2026-12-06"), "30 Nov – 6 Dec");
+  assert.equal(formatWeekRange("2026-12-28", "2027-01-03"), "28 Dec – 3 Jan");
 });

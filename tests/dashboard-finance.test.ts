@@ -244,3 +244,50 @@ test("expense date: a genuinely out-of-range date is refused with a clear messag
     assert.equal(ahead.date, "2027-06-01");
   });
 });
+
+test("week range: a Monday-Sunday week returns its rows regardless of month and nothing outside it", async () => {
+  await withTempDir(async (directory) => {
+    const finance = openFinance(directory, "2026-12-14");
+    const dates = ["2026-11-29", "2026-11-30", "2026-12-01", "2026-12-03", "2026-12-06", "2026-12-07"];
+    for (const date of dates) await finance.createTransaction({ categoryId: "groceries", amountCents: 100, date });
+
+    const week = await finance.listTransactions({ from: "2026-11-30", to: "2026-12-06" });
+    assert.deepEqual(week.map((transaction) => transaction.date).sort(), ["2026-11-30", "2026-12-01", "2026-12-03", "2026-12-06"],
+      "30 Nov and 1-6 Dec only — not 29 Nov or 7 Dec");
+  });
+});
+
+test("week range: a week crossing the year boundary returns rows from both years", async () => {
+  await withTempDir(async (directory) => {
+    const finance = openFinance(directory, "2026-12-28");
+    const dates = ["2026-12-28", "2026-12-31", "2027-01-01", "2027-01-03", "2027-01-04"];
+    for (const date of dates) await finance.createTransaction({ categoryId: "groceries", amountCents: 100, date });
+
+    const week = await finance.listTransactions({ from: "2026-12-28", to: "2027-01-03" });
+    assert.deepEqual(week.map((transaction) => transaction.date).sort(), ["2026-12-28", "2026-12-31", "2027-01-01", "2027-01-03"],
+      "both years inside the week, but not 4 Jan");
+  });
+});
+
+test("week range: the month query and the balance/budget figures are unchanged by the range filter", async () => {
+  await withTempDir(async (directory) => {
+    const finance = openFinance(directory, "2026-12-14");
+    await finance.updateSettings({ openingBalanceCents: 100_000 });
+    await finance.createTransaction({ categoryId: "groceries", amountCents: 1_000, date: "2026-11-30" });
+    await finance.createTransaction({ categoryId: "groceries", amountCents: 2_000, date: "2026-12-05" });
+    await finance.createTransaction({ categoryId: "groceries", amountCents: 3_000, date: "2026-12-20" });
+
+    // The month query still returns exactly December's rows (unchanged behaviour).
+    const december = await finance.listTransactions({ month: "2026-12" });
+    assert.deepEqual(december.map((transaction) => transaction.date).sort(), ["2026-12-05", "2026-12-20"]);
+
+    // The balance and the month budget are computed from all transactions and are not affected by a range read.
+    const balanceBefore = financeSummary(await finance.snapshot(), "2026-12", "2026-12-14").balanceCents;
+    const budgetBefore = monthBudget(await finance.snapshot(), "2026-12").spentCents;
+    await finance.listTransactions({ from: "2026-11-30", to: "2026-12-06" }); // read-only range query
+    const balanceAfter = financeSummary(await finance.snapshot(), "2026-12", "2026-12-14").balanceCents;
+    const budgetAfter = monthBudget(await finance.snapshot(), "2026-12").spentCents;
+    assert.equal(balanceAfter, balanceBefore, "the balance is unchanged");
+    assert.equal(budgetAfter, budgetBefore, "the month budget is unchanged");
+  });
+});

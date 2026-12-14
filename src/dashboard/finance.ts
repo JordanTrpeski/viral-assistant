@@ -268,13 +268,24 @@ export class FinanceService {
     });
   }
 
-  async listTransactions(filter: { month?: IsoMonth; type?: TransactionFilter } = {}): Promise<Transaction[]> {
+  /**
+   * Lists transactions, filtered by any of: month (YYYY-MM), a from/to date range (inclusive), and type. The
+   * month filter is unchanged; from/to are additive, so a Monday–Sunday week (used by the transactions list's
+   * week picker) can cross a month boundary and still return all of its rows. The budget's month-based model is
+   * untouched — this only reads.
+   */
+  async listTransactions(filter: { month?: IsoMonth; type?: TransactionFilter; from?: IsoDate; to?: IsoDate } = {}): Promise<Transaction[]> {
     const month = filter.month === undefined ? undefined : requireMonth(filter.month);
     const type = filter.type === undefined ? "all" : requireOneOf(filter.type, transactionFilters, "type");
+    const from = filter.from === undefined ? undefined : requireDate(filter.from, "from");
+    const to = filter.to === undefined ? undefined : requireDate(filter.to, "to");
     const document = await this.store.read();
     const kinds = new Map(document.categories.map((category) => [category.id, category.kind]));
     return sortTransactions(document.transactions.filter((transaction) =>
-      (month === undefined || monthOf(transaction.date) === month) && (type === "all" || kinds.get(transaction.categoryId) === type)));
+      (month === undefined || monthOf(transaction.date) === month) &&
+      (from === undefined || transaction.date >= from) &&
+      (to === undefined || transaction.date <= to) &&
+      (type === "all" || kinds.get(transaction.categoryId) === type)));
   }
 
   async getTransaction(id: string): Promise<Transaction> {
