@@ -11,7 +11,7 @@ import { focusKey, h } from "./dom.js";
 type Tab = "transactions" | "budget" | "categories";
 type Filter = "all" | "fixed" | "flexible" | "income";
 
-const state: { tab: Tab; filter: Filter; month: string | null; editingId: string | null; adding: boolean } = {
+export const state: { tab: Tab; filter: Filter; month: string | null; editingId: string | null; adding: boolean } = {
   tab: "transactions", filter: "all", month: null, editingId: null, adding: false
 };
 
@@ -87,27 +87,54 @@ function viewRow(context: AppContext, transaction: Transaction, categories: Cate
       h("button", { class: "danger", onclick: () => save(context, () => api("DELETE", `/api/finance/transactions/${transaction.id}`)) }, "Delete")));
 }
 
-/** A new row that becomes a real transaction as soon as it has a valid amount; further edits then PATCH it. */
-function addRow(context: AppContext, categories: Category[]): HTMLElement {
-  const draft = { date: context.today, categoryId: categories.find((category) => category.kind === "flexible")?.id ?? categories[0]?.id ?? "", note: "" };
-  const create = (amountCents: number): Promise<void> => save(context, async () => {
-    const created = await api<Transaction>("POST", "/api/finance/transactions", { ...draft, amountCents });
-    state.adding = false;
-    state.editingId = created.id;
-    // Show the saved transaction in its own month. Without this, a past-dated (e.g. last-month) expense saved
-    // fine but was hidden by the current-month filter, so the form seemed to close and lose it. On a refused
-    // date the POST throws above, state.adding stays true, and the form stays open with the error toast.
-    state.month = monthOf(created.date);
-  });
+/**
+ * The add form is a DRAFT: editing the date, category, note or amount only updates the draft — nothing is written
+ * to the server. Only "Done" creates the transaction (one POST); "Cancel" (or closing) creates nothing. This
+ * replaces the old behaviour where the amount field's change/blur created the transaction eagerly, so moving to
+ * the date field after typing the amount saved it "before Done".
+ */
+export function addRow(context: AppContext, categories: Category[]): HTMLElement {
+  const draft = {
+    date: context.today,
+    categoryId: categories.find((category) => category.kind === "flexible")?.id ?? categories[0]?.id ?? "",
+    note: "",
+    amountCents: null as number | null
+  };
   const kind = (): string => typeLabel[categories.find((category) => category.id === draft.categoryId)?.kind ?? "flexible"];
   const type = h("span", { class: "type" }, kind());
+
+  const done = (): Promise<void> | void => {
+    if (draft.amountCents === null || draft.amountCents <= 0) { context.notify("Enter an amount above zero, e.g. 12.50"); return; }
+    const amountCents = draft.amountCents;
+    return save(context, async () => {
+      const created = await api<Transaction>("POST", "/api/finance/transactions", { date: draft.date, categoryId: draft.categoryId, note: draft.note, amountCents });
+      state.adding = false;
+      state.editingId = created.id;
+      // Keep the month-follow fix: show the saved transaction in its own month (a past-dated expense would
+      // otherwise be hidden by the current-month filter). On a refused date the POST throws, state.adding stays
+      // true, and the form stays open with the error toast.
+      state.month = monthOf(created.date);
+    });
+  };
+
+  // The amount field only updates the draft (no POST); validation happens on Done.
+  const amount = h("input", {
+    ...focusKey("new:amount"), class: "amount-input", inputmode: "decimal", placeholder: "0.00",
+    onchange: (event: Event) => {
+      const parsed = parseEuroToCents((event.target as HTMLInputElement).value);
+      draft.amountCents = parsed !== null && parsed > 0 ? parsed : null;
+    }
+  });
+
   return h("tr", { class: "editing adding" },
     h("td", {}, h("input", { type: "date", value: draft.date, onchange: (event: Event) => { draft.date = (event.target as HTMLInputElement).value; } })),
     h("td", {}, categorySelect(categories, draft.categoryId, (id) => { draft.categoryId = id; type.textContent = kind(); }, "new:category")),
     h("td", {}, type),
     h("td", {}, h("input", { placeholder: "Note", onchange: (event: Event) => { draft.note = (event.target as HTMLInputElement).value; } })),
-    h("td", { class: "num" }, amountInput(null, create, context, "new:amount")),
-    h("td", { class: "actions" }, h("button", { onclick: () => { state.adding = false; void context.refresh(); } }, "Cancel")));
+    h("td", { class: "num" }, amount),
+    h("td", { class: "actions" },
+      h("button", { class: "primary", onclick: done }, "Done"),
+      h("button", { onclick: () => { state.adding = false; void context.refresh(); } }, "Cancel")));
 }
 
 async function transactionsTab(context: AppContext, categories: Category[]): Promise<HTMLElement> {
