@@ -6,7 +6,7 @@ import { GoogleCalendarConnection, GoogleClientMissingError, ReconnectRequiredEr
 import { CalendarService } from "./calendar/service.js";
 import { emptyEventsDocument, upcomingEvents, validateEventsDocument, type EventsDocument } from "./calendar/events.js";
 import { CalendarSync } from "./calendar/sync.js";
-import { DeadlineRangeMigration, OrganiseMigration } from "./calendar/migrate.js";
+import { CategoryDefaultsMigration, DeadlineRangeMigration, OrganiseMigration } from "./calendar/migrate.js";
 import { registerCalendarAppRoutes } from "./calendar/app-routes.js";
 import { TwoWaySync, emptyConflictsDocument, emptyLinksDocument, validateConflictsDocument, validateLinksDocument, type ConflictsDocument, type LinksDocument } from "./calendar/twoway.js";
 import { JsonDocumentStore } from "./store.js";
@@ -38,6 +38,7 @@ export interface DashboardContext {
   calendarSync: CalendarSync;
   calendarMigration: OrganiseMigration;
   deadlineMigration: DeadlineRangeMigration;
+  categoryDefaultsMigration: CategoryDefaultsMigration;
   calendarLinks: JsonDocumentStore<LinksDocument>;
   calendarConflicts: JsonDocumentStore<ConflictsDocument>;
   twoWaySync: TwoWaySync;
@@ -80,6 +81,7 @@ export function createDashboardContext(options: DashboardOptions): DashboardCont
     exported: join(calendarDir, "exported-old-organise.json")
   }, { clock });
   const deadlineMigration = new DeadlineRangeMigration(calendar.store, { clock });
+  const categoryDefaultsMigration = new CategoryDefaultsMigration(calendar.store);
   const calendarLinks = new JsonDocumentStore<LinksDocument>(join(calendarDir, "links.json"), validateLinksDocument, emptyLinksDocument);
   const calendarConflicts = new JsonDocumentStore<ConflictsDocument>(join(calendarDir, "conflicts.json"), validateConflictsDocument, emptyConflictsDocument);
   const twoWaySync = new TwoWaySync(googleCalendar, calendar, calendarEvents, calendarLinks, calendarConflicts, { clock, zone: async () => (await calendar.getSettings()).timeZone });
@@ -96,6 +98,7 @@ export function createDashboardContext(options: DashboardOptions): DashboardCont
     calendarSync,
     calendarMigration,
     deadlineMigration,
+    categoryDefaultsMigration,
     calendarLinks,
     calendarConflicts,
     twoWaySync,

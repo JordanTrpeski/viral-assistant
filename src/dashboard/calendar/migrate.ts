@@ -11,6 +11,7 @@ import type { CalendarDocument, Item, ItemStatus, Priority } from "./model.js";
 
 export const ORGANISE_V1 = "organise-v1";
 export const DEADLINE_RANGE_V1 = "deadline-range-v1";
+export const CATEGORIES_DEFAULTS_V1 = "categories-defaults-v1";
 const timePattern = /^\d{2}:\d{2}$/;
 const PRIORITIES = new Set<Priority>(["low", "normal", "high"]);
 
@@ -159,6 +160,58 @@ export class DeadlineRangeMigration {
       if (!draft.migrations.includes(DEADLINE_RANGE_V1)) draft.migrations.push(DEADLINE_RANGE_V1);
     });
     return { alreadyDone: false, touched };
+  }
+}
+
+/**
+ * Default Google event colour id per seeded category name (phase: category defaults). These are Google Calendar's
+ * standard event colours — Study: Blueberry (9), Work: Peacock (7), Admin: Graphite (8), Home: Banana (5),
+ * Health: Basil (10), People: Flamingo (4), Personal: Grape (3). Stored as the colorId string the push sends.
+ */
+export const DEFAULT_CATEGORY_COLOURS: Record<string, string> = {
+  Study: "9", Work: "7", Admin: "8", Home: "5", Health: "10", People: "4", Personal: "3"
+};
+
+export interface CategoryDefaultsCounts { addedSubcategories: number; setColours: number; }
+
+/**
+ * Pure: for each category with no subcategories, add one named "General"; and where a category's colour is still
+ * null (Google default) and its name is one of the seeded names, set the default colour above. Categories that
+ * already have subcategories keep them; a colour the user has already set is never overwritten. No item, link or
+ * Google data is touched — a colour change only applies on the next push (phase 5b). Mutates `document.categories`.
+ */
+export function applyCategoryDefaults(document: CalendarDocument, newSubcategoryId: () => string): CategoryDefaultsCounts {
+  let addedSubcategories = 0;
+  let setColours = 0;
+  for (const category of document.categories) {
+    if (category.subcategories.length === 0) {
+      category.subcategories.push({ id: newSubcategoryId(), name: "General" });
+      addedSubcategories += 1;
+    }
+    const colour = DEFAULT_CATEGORY_COLOURS[category.name];
+    if (colour !== undefined && category.colour === null) {
+      category.colour = colour;
+      setColours += 1;
+    }
+  }
+  return { addedSubcategories, setColours };
+}
+
+/** Runs {@link applyCategoryDefaults} once, recorded in the store, safe to re-run. */
+export class CategoryDefaultsMigration {
+  private readonly newId: () => string;
+  constructor(private readonly store: JsonDocumentStore<CalendarDocument>, options: { newId?: () => string } = {}) {
+    this.newId = options.newId ?? (() => randomUUID());
+  }
+  async run(): Promise<{ alreadyDone: boolean } & CategoryDefaultsCounts> {
+    const current = await this.store.read();
+    if (current.migrations.includes(CATEGORIES_DEFAULTS_V1)) return { alreadyDone: true, addedSubcategories: 0, setColours: 0 };
+    let counts: CategoryDefaultsCounts = { addedSubcategories: 0, setColours: 0 };
+    await this.store.update((draft) => {
+      counts = applyCategoryDefaults(draft, this.newId);
+      if (!draft.migrations.includes(CATEGORIES_DEFAULTS_V1)) draft.migrations.push(CATEGORIES_DEFAULTS_V1);
+    });
+    return { alreadyDone: false, ...counts };
   }
 }
 

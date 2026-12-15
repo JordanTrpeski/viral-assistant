@@ -240,6 +240,9 @@ async function main(): Promise<void> {
         // Phase 5b: collapse old deadline date ranges to a single due date (once, recorded in the store).
         const deadlines = await dashboardContext.deadlineMigration.run();
         if (!deadlines.alreadyDone) console.log(`[calendar] collapsed ${deadlines.touched} deadline date range(s) to a single due date.`);
+        // Category defaults: a "General" subcategory where a category has none, and a default colour where it is still null (once, recorded).
+        const categoryDefaults = await dashboardContext.categoryDefaultsMigration.run();
+        if (!categoryDefaults.alreadyDone) console.log(`[calendar] categories-defaults-v1: added ${categoryDefaults.addedSubcategories} General subcategories, set ${categoryDefaults.setColours} colours`);
       } catch (error) { console.error(`[calendar] migration failed: ${(error as Error).message}`); }
       try {
         if (!(await dashboardContext.googleCalendar.status()).connected) return;
