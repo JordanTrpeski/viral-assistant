@@ -7,7 +7,6 @@ import { renderGroceries } from "./groceries.js";
 // Phase 4 rebuilt Organise (new calendar). The old organise/* renderers stay in the tree but are no longer
 // reachable from the nav; phase 8 removes them.
 import { renderCalendarOverview } from "./cal-overview.js";
-import { renderCalendarViews } from "./cal-views.js";
 import { renderCalendarTasks } from "./cal-tasks.js";
 import { renderCalendarReminders } from "./cal-reminders.js";
 import { renderCalendarSearch } from "./cal-search.js";
@@ -39,7 +38,6 @@ const navItems: NavItem[] = [
   // The earlier dashboard Reminders page stays reachable (its own data) but leaves the nav to Organise > Reminders.
   { route: "reminders", label: "Reminders", render: renderReminders, hidden: true },
   { route: "organise", label: "Overview", render: renderCalendarOverview, group: "Organise" },
-  { route: "organise-calendar", label: "Calendar", render: renderCalendarViews, group: "Organise" },
   // Display names (phase 5b): a "task" is shown as "Deadline", a "reminder" as "Event". Routes/kinds unchanged.
   { route: "organise-tasks", label: "Deadlines", render: renderCalendarTasks, group: "Organise" },
   { route: "organise-reminders", label: "Events", render: renderCalendarReminders, group: "Organise" },
