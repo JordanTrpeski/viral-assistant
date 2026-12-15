@@ -343,3 +343,29 @@ a.button { display: inline-block; text-decoration: none; padding: 6px 12px; bord
 .week-nav { display: inline-flex; align-items: center; gap: 4px; margin: 4px 0 8px; }
 .week-nav .week-label { min-width: 110px; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; }
 .week-nav .step { padding: 2px 8px; }
+
+/* Overview page: hero, this-week rows, full six-week month grid, legend (see cal-overview.ts). */
+.ov-page .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; margin-bottom: 14px; overflow-x: auto; }
+.ov-page .ov-h { font: 600 11px/1 inherit; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin: 0 0 10px; }
+.ov-hero { border-left: 4px solid var(--accent); }
+.ov-big { font: 600 22px/1.2 inherit; margin: 4px 0 6px; }
+.ov-sub { color: var(--muted); font-size: 13px; margin: 0; }
+.ov-bar { display: grid; grid-template-columns: 90px 1fr; gap: 10px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
+.ov-bar:first-of-type { border-top: 0; }
+.ov-d { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ov-lane { display: flex; gap: 6px; flex-wrap: wrap; }
+.ov-pill { font-size: 12px; padding: 3px 8px; border-radius: 6px; color: #fff; background: var(--accent); }
+.ov-pill.hol { background: transparent; border: 1px solid var(--line); color: var(--muted); font-style: italic; }
+.ov-pill.done { opacity: .55; text-decoration: line-through; }
+.ov-empty { font-size: 12px; color: var(--muted); }
+.ov-grid { display: grid; grid-template-columns: repeat(7, minmax(80px, 1fr)); gap: 4px; min-width: 600px; }
+.ov-hd { text-align: center; color: var(--muted); font-size: 11px; text-transform: uppercase; padding: 2px 0 6px; }
+.ov-cell { border: 1px solid var(--line); border-radius: 7px; padding: 5px; min-height: 88px; font-size: 11px; }
+.ov-cell b { font-size: 12px; font-variant-numeric: tabular-nums; }
+.ov-cell.out { opacity: .4; }
+.ov-cell.today { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.ov-x { display: block; margin-top: 3px; padding: 1px 4px; border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--bg); }
+.ov-x.hol { color: var(--muted); font-style: italic; }
+.ov-more { display: block; margin-top: 3px; color: var(--muted); }
+.ov-legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-top: 10px; }
+.ov-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }

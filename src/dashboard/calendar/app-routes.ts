@@ -4,10 +4,11 @@
 import { RawResponse, type Router } from "../http.js";
 import { ValidationError } from "../errors.js";
 import { ReconnectRequiredError } from "./google.js";
-import { localIsoDate, monthOf, type IsoMonth } from "../shared/dates.js";
+import { localIsoDate, localIsoTime, monthOf, type IsoMonth } from "../shared/dates.js";
 import { requireDate, requireMonth, isObject } from "../validation.js";
 import type { DashboardContext } from "../server.js";
 import { dayView, itemsToCsv, monthView, overview as calendarOverview, searchItems, todayStrip, weekView } from "./views.js";
+import { buildOverviewPage } from "./overview-page.js";
 
 function today(context: DashboardContext): string {
   return localIsoDate(context.clock());
@@ -159,6 +160,16 @@ export function registerCalendarAppRoutes(router: Router, context: DashboardCont
     const items = await calendar.listItems();
     const events = await context.calendarEvents.read();
     return calendarOverview(date, monthOf(date), items, events, today(context), await ownedEventIds());
+  });
+
+  // The Overview page (hero + this week + full six-week month) with display-only deduplication. Read-only: it
+  // reads the same items and events as the other views and arranges them; it never writes to the store or Google.
+  router.add("GET", "/api/calendar/home", async ({ query }) => {
+    const date = query.get("date") ? requireDate(query.get("date")!) : today(context);
+    const items = await calendar.listItems();
+    const events = await context.calendarEvents.read();
+    const categories = await calendar.listCategories();
+    return buildOverviewPage({ date, today: today(context), nowTime: localIsoTime(context.clock()), items, events, categories, ownedEventIds: await ownedEventIds() });
   });
 
   router.add("GET", "/api/calendar/search", async ({ query }) => ({ items: searchItems(await calendar.listItems(), query.get("q") ?? "") }));

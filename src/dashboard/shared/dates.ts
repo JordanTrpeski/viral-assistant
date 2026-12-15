@@ -30,6 +30,12 @@ export function localIsoDate(now: Date): IsoDate {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
+/** Local wall-clock time as "HH:MM" (used for "the next item after now" on the Overview). */
+export function localIsoTime(now: Date): string {
+  const pad = (value: number): string => value.toString().padStart(2, "0");
+  return `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+}
+
 export function addDays(iso: IsoDate, days: number): IsoDate {
   return fromUtc(utc(iso) + days * dayMs);
 }
