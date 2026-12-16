@@ -40,6 +40,8 @@ export interface ItemInput {
   priority?: Priority;
   recurrence?: { freq: RecurrenceFreq; anchor?: IsoDate } | null;
   leadTimes?: number[] | null;
+  /** Mark (true) or clear (false) the "needs category" flag; picking a category clears it on its own. */
+  needsCategory?: boolean;
 }
 
 export type DeleteScope = "occurrence" | "future" | "series";
@@ -322,6 +324,7 @@ export class CalendarService {
       allDay, date: input.date, time: allDay ? null : input.time ?? null, timeZone: input.timeZone ?? document.settings.timeZone,
       dueDate: input.dueDate ?? null, plannedDate: input.plannedDate ?? null,
       priority, status: "open", recurrence, leadTimes: input.leadTimes ?? null, snoozedUntil: null,
+      ...(input.needsCategory === true && categoryId === null ? { needsCategory: true } : {}),
       created: timestamp, updated: timestamp
     };
     return this.store.update((draft) => { draft.items.push(item); return item; });
@@ -355,6 +358,9 @@ export class CalendarService {
         const category = item.categoryId === null ? null : draft.categories.find((candidate) => candidate.id === item.categoryId);
         item.subcategoryId = resolveSubcategory(category ?? null, patch.subcategoryId);
       }
+      // "Needs category" is cleared once the item has a category; it can only be set on an uncategorised item.
+      if (patch.needsCategory === true && item.categoryId === null) item.needsCategory = true;
+      if (patch.needsCategory === false || item.categoryId !== null) delete item.needsCategory;
       item.updated = this.now();
       return item;
     });

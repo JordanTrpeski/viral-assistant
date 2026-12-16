@@ -62,6 +62,9 @@ export interface Item {
   leadTimes: number[] | null;
   /** When set, reminder queries skip this item until this instant. */
   snoozedUntil: string | null;
+  /** Set (only ever true) when a Google-created event's colour matched no category, or more than one, so the
+   *  owner should pick one. Absent otherwise. Cleared when a category is picked. */
+  needsCategory?: boolean;
   created: string;
   updated: string;
 }
@@ -210,6 +213,7 @@ function validateItem(value: unknown, index: number): Item {
     recurrence: validateRecurrence(value.recurrence, `${where}.recurrence`),
     leadTimes: value.leadTimes === null || value.leadTimes === undefined ? null : wholeDays(value.leadTimes, `${where}.leadTimes`),
     snoozedUntil: value.snoozedUntil === null || value.snoozedUntil === undefined ? null : str(value.snoozedUntil, `${where}.snoozedUntil`),
+    ...(value.needsCategory === true ? { needsCategory: true } : {}),
     created: str(value.created, `${where}.created`),
     updated: str(value.updated, `${where}.updated`)
   };

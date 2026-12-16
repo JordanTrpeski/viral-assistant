@@ -1,7 +1,8 @@
 // Organise Overview: a hero for today, this week as one row per day, and the full month as a six-week grid.
 // Duplicates are collapsed into one row by the server (display only) and marked ×N so no copy is hidden.
 import { formatWeekRange } from "../shared/dates.js";
-import { api } from "./api.js";
+import { api, type AppContext } from "./api.js";
+import { loadCategories, pickCategoryControl } from "./cal-common.js";
 import { h } from "./dom.js";
 
 type EntryKind = "deadline" | "event" | "holiday";
@@ -101,11 +102,30 @@ function monthCard(month: OverviewMonth, categories: LegendCategory[]): HTMLElem
       h("span", { class: "muted" }, "×N: copies from more than one source")));
 }
 
-export async function renderCalendarOverview(container: HTMLElement): Promise<void> {
-  const data = await api<OverviewPage>("GET", "/api/calendar/home");
+interface NeedsCategoryItem { id: string; title: string; date: string; time: string | null; allDay: boolean; kind: "task" | "reminder"; needsCategory?: boolean; }
+
+/** Google events whose colour matched no category (or several): shown until a category is picked. */
+function needsCategoryCard(context: AppContext, items: NeedsCategoryItem[], categories: { id: string; name: string }[]): HTMLElement | null {
+  if (!items.length) return null;
+  return h("section", { class: "card ov-needs" },
+    h("div", { class: "ov-h" }, `Needs category · ${items.length}`),
+    ...items.map((item) => h("div", { class: "cal-row item" },
+      h("span", { class: "cal-when" }, `${item.date}${item.allDay || item.time === null ? "" : ` ${item.time}`}`),
+      h("span", { class: "cal-title" }, item.title),
+      pickCategoryControl(context, item, categories))));
+}
+
+export async function renderCalendarOverview(container: HTMLElement, context: AppContext): Promise<void> {
+  const [data, items, categories] = await Promise.all([
+    api<OverviewPage>("GET", "/api/calendar/home"),
+    api<NeedsCategoryItem[]>("GET", "/api/calendar/items"),
+    loadCategories()
+  ]);
+  const needs = items.filter((item) => item.needsCategory === true).sort((left, right) => left.date.localeCompare(right.date));
   container.replaceChildren(h("div", { class: "page ov-page" },
     h("h2", {}, "Overview"),
     heroCard(data.hero),
+    needsCategoryCard(context, needs, categories),
     weekCard(data.week, data.categories),
     monthCard(data.month, data.categories)));
 }

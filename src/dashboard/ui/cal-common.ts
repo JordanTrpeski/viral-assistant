@@ -110,3 +110,18 @@ export function categoryPicker(categories: CategoryWithSubs[]): { category: HTML
   fill();
   return { category, subcategory, chosen: () => ({ categoryId: category.value || null, subcategoryId: subcategory.value || null }) };
 }
+
+/**
+ * "Needs category" marker and a small Pick category control, for a Google event whose colour matched no category
+ * (or more than one). Picking saves the category in the app only; Google's colour is not touched here and follows
+ * the category on the item's next push.
+ */
+export function pickCategoryControl(context: AppContext, item: { id: string }, categories: { id: string; name: string }[]): HTMLElement {
+  const select = h("select", { title: "Pick category", "aria-label": "Pick category" },
+    h("option", { value: "" }, "Pick category"), ...categories.map((category) => h("option", { value: category.id }, category.name))) as HTMLSelectElement;
+  select.addEventListener("change", () => {
+    if (!select.value) return;
+    void save(context, () => api("PATCH", `/api/calendar/items/${item.id}`, { categoryId: select.value }));
+  });
+  return h("span", { class: "needs-category" }, h("span", { class: "cal-tag needs" }, "needs category"), select);
+}

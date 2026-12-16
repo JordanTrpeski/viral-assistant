@@ -12,6 +12,7 @@ import type { CalendarDocument, Item, ItemStatus, Priority } from "./model.js";
 export const ORGANISE_V1 = "organise-v1";
 export const DEADLINE_RANGE_V1 = "deadline-range-v1";
 export const CATEGORIES_DEFAULTS_V1 = "categories-defaults-v1";
+export const CATEGORIES_COLOURS_V2 = "categories-colours-v2";
 const timePattern = /^\d{2}:\d{2}$/;
 const PRIORITIES = new Set<Priority>(["low", "normal", "high"]);
 
@@ -212,6 +213,42 @@ export class CategoryDefaultsMigration {
       if (!draft.migrations.includes(CATEGORIES_DEFAULTS_V1)) draft.migrations.push(CATEGORIES_DEFAULTS_V1);
     });
     return { alreadyDone: false, ...counts };
+  }
+}
+
+/**
+ * categories-colours-v2: Study becomes Blueberry (9) and Personal becomes Tangerine (6), whatever they were.
+ * Only those two categories (matched by exact name) change; every other category, item, link and Google event is
+ * left alone. The app's colour reaches Google only on the next push of each item.
+ */
+export const CATEGORY_COLOURS_V2: Readonly<Record<string, string>> = { Study: "9", Personal: "6" };
+
+export interface ColourChange { name: string; from: string | null; to: string; }
+
+/** Pure: applies {@link CATEGORY_COLOURS_V2} and returns what changed. Mutates `document.categories`. */
+export function applyCategoryColoursV2(document: CalendarDocument): ColourChange[] {
+  const changes: ColourChange[] = [];
+  for (const category of document.categories) {
+    const colour = CATEGORY_COLOURS_V2[category.name];
+    if (colour === undefined || category.colour === colour) continue;
+    changes.push({ name: category.name, from: category.colour, to: colour });
+    category.colour = colour;
+  }
+  return changes;
+}
+
+/** Runs {@link applyCategoryColoursV2} once, recorded in the store, safe to re-run. */
+export class CategoryColoursV2Migration {
+  constructor(private readonly store: JsonDocumentStore<CalendarDocument>) {}
+  async run(): Promise<{ alreadyDone: boolean; changes: ColourChange[] }> {
+    const current = await this.store.read();
+    if (current.migrations.includes(CATEGORIES_COLOURS_V2)) return { alreadyDone: true, changes: [] };
+    let changes: ColourChange[] = [];
+    await this.store.update((draft) => {
+      changes = applyCategoryColoursV2(draft);
+      if (!draft.migrations.includes(CATEGORIES_COLOURS_V2)) draft.migrations.push(CATEGORIES_COLOURS_V2);
+    });
+    return { alreadyDone: false, changes };
   }
 }
 

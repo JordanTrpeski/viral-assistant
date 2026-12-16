@@ -4,6 +4,7 @@
 // writes to Google. See docs/design/calendar-v2.md and docs/build/phases.md.
 import type { JsonDocumentStore } from "../store.js";
 import { ReconnectRequiredError, type GoogleCalendar } from "./google.js";
+import { resolveTarget } from "./twoway.js";
 import {
   parseGoogleEvent,
   type EventFetchRequest, type EventFetchResult, type EventsDocument, type StoredEvent, type SyncedCalendar
@@ -92,6 +93,8 @@ export class CalendarSync {
     }
 
     const document = await this.store.read();
+    // Only the writable target's events keep their own colorId; read-only calendars are never sorted by colour.
+    const targetId = resolveTarget(document)?.id ?? null;
     const previousTokens = new Map(document.calendars.map((calendar) => [calendar.id, calendar.syncToken]));
     const previousMeta = new Map(document.calendars.map((calendar) => [calendar.id, calendar]));
     let events = document.events.slice();
@@ -112,7 +115,7 @@ export class CalendarSync {
           if (fetched.gone) throw new Error("Google asked for a resync twice");
         }
 
-        const context = { calendarId: calendar.id, colour: calendar.colour, zone };
+        const context = { calendarId: calendar.id, colour: calendar.colour, zone, readColour: calendar.id === targetId && calendar.writable };
         const fresh: StoredEvent[] = [];
         const cancelled: string[] = [];
         for (const raw of fetched.items) {

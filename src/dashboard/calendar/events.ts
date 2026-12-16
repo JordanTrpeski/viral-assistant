@@ -33,6 +33,9 @@ export interface StoredEvent {
   /** True when the event carries our viralItemId (phase 5b push). It is shown as its app item, never as a
    *  separate Google event, so a pushed deadline/event is not duplicated in the views. */
   appOwned: boolean;
+  /** The event's own Google colour id (null = the calendar's default colour). Read only for events on the writable
+   *  target calendar; absent on read-only calendars, which are never sorted by colour. */
+  colorId?: string | null;
 }
 
 /** Per-calendar sync state plus the display metadata the 7-day list needs. */
@@ -102,6 +105,8 @@ export interface ParseContext {
   colour: string | null;
   /** The zone the local wall clock is computed in (the phase-2 settings default). */
   zone: string;
+  /** True for the writable target calendar: the event's own colorId is kept. */
+  readColour?: boolean;
 }
 
 /**
@@ -120,7 +125,8 @@ export function parseGoogleEvent(raw: unknown, context: ParseContext): ParsedEve
   const end = isObject(raw.end) ? raw.end : {};
   const extended = isObject(raw.extendedProperties) && isObject(raw.extendedProperties.private) ? raw.extendedProperties.private : {};
   const appOwned = typeof extended.viralItemId === "string" && extended.viralItemId !== "";
-  const base = { calendarId: context.calendarId, eventId, title, status, colour: context.colour, timeZone: context.zone, appOwned };
+  const colorId = context.readColour ? { colorId: typeof raw.colorId === "string" && raw.colorId !== "" ? raw.colorId : null } : {};
+  const base = { calendarId: context.calendarId, eventId, title, status, colour: context.colour, timeZone: context.zone, appOwned, ...colorId };
 
   if (typeof start.date === "string" && isIsoDate(start.date)) {
     const endExclusive = typeof end.date === "string" && isIsoDate(end.date) ? end.date : addDays(start.date, 1);
@@ -167,7 +173,8 @@ function validateStoredEvent(value: unknown): StoredEvent | null {
     timeZone: str(value.timeZone, "UTC"),
     status: str(value.status, "confirmed"),
     colour: strOrNull(value.colour),
-    appOwned: value.appOwned === true
+    appOwned: value.appOwned === true,
+    ...(value.colorId === null || typeof value.colorId === "string" ? { colorId: value.colorId } : {})
   };
 }
 

@@ -243,6 +243,9 @@ async function main(): Promise<void> {
         // Category defaults: a "General" subcategory where a category has none, and a default colour where it is still null (once, recorded).
         const categoryDefaults = await dashboardContext.categoryDefaultsMigration.run();
         if (!categoryDefaults.alreadyDone) console.log(`[calendar] categories-defaults-v1: added ${categoryDefaults.addedSubcategories} General subcategories, set ${categoryDefaults.setColours} colours`);
+        // categories-colours-v2: Study → Blueberry (9), Personal → Tangerine (6), once. Google changes only on the next push.
+        const colours = await dashboardContext.categoryColoursV2Migration.run();
+        if (!colours.alreadyDone) console.log(`[calendar] categories-colours-v2: ${colours.changes.length ? colours.changes.map((change) => `${change.name} ${change.from ?? "default"} → ${change.to}`).join(", ") : "no change needed"}`);
       } catch (error) { console.error(`[calendar] migration failed: ${(error as Error).message}`); }
       try {
         if (!(await dashboardContext.googleCalendar.status()).connected) return;

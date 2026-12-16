@@ -8,6 +8,7 @@ import { ReconnectRequiredError, type GoogleCalendar, type WriteResult } from ".
 import type { CalendarService } from "./service.js";
 import type { EventFetchRequest, EventFetchResult, EventsDocument } from "./events.js";
 import { buildEventBody, isGooglePullable, isPushable, parseEventForPull, viralItemIdOf } from "./push.js";
+import { colourIdOf, sortByColour } from "./colour-sort.js";
 
 // ---- Link and conflict stores -------------------------------------------------------------------------------
 
@@ -21,6 +22,9 @@ export interface EventLink {
   appUpdated: string;
   /** Set when the app item was deleted; the Google event is left alone until phase 6. */
   pendingDelete: boolean;
+  /** The Google event colour id last seen for a Google-created event (null = default colour). Absent until seen,
+   *  so a colour change can be told apart from other Google edits. */
+  googleColorId?: string | null;
 }
 
 export interface LinksDocument { schemaVersion: 1; links: EventLink[]; }
@@ -33,7 +37,8 @@ export function validateLinksDocument(value: unknown): LinksDocument {
       itemId: raw.itemId, eventId: raw.eventId, calendarId: raw.calendarId,
       googleUpdated: typeof raw.googleUpdated === "string" ? raw.googleUpdated : null,
       appUpdated: typeof raw.appUpdated === "string" ? raw.appUpdated : "",
-      pendingDelete: raw.pendingDelete === true
+      pendingDelete: raw.pendingDelete === true,
+      ...(raw.googleColorId === null || typeof raw.googleColorId === "string" ? { googleColorId: raw.googleColorId } : {})
     }];
   });
   return { schemaVersion: 1, links };
@@ -167,11 +172,33 @@ export class TwoWaySync {
     };
     const categoryExists = (id: string | null): string | null => (id !== null && categories.some((category) => category.id === id) ? id : null);
 
-    // Pull a Google event's fields onto an existing app item; returns the item's new `updated`.
+    // Pull a Google event's fields onto an existing app item; returns the item's new `updated`. An event the app
+    // pushed carries its category id and keeps it. A Google-created event has none, so its category is left to the
+    // colour rule below instead of being cleared.
     const applyPull = async (itemId: string, event: Record<string, unknown>): Promise<string> => {
       const fields = parseEventForPull(event, zone);
       if (!fields) return this.clock().toISOString();
-      const next = await this.calendar.updateItem(itemId, { title: fields.title, date: fields.date, allDay: fields.allDay, time: fields.time, timeZone: fields.timeZone, categoryId: categoryExists(fields.categoryId) });
+      const category = viralItemIdOf(event) ? { categoryId: categoryExists(fields.categoryId) } : {};
+      const next = await this.calendar.updateItem(itemId, { title: fields.title, date: fields.date, allDay: fields.allDay, time: fields.time, timeZone: fields.timeZone, ...category });
+      return next.updated;
+    };
+
+    // Colour sorting for a linked Google-created event (never for one the app pushed: its colour came from its
+    // category). Runs when the event's colour differs from the one last seen, or was never seen. The app's category
+    // stays unless Google's change is newer than the app item's last change (newer wins, as for other fields); an
+    // uncategorised item is always sorted. Returns the item's new `updated` when it changed, else null.
+    const applyColour = async (link: EventLink, event: Record<string, unknown>, appUpdated: string, appCategoryId: string | null): Promise<string | null> => {
+      if (viralItemIdOf(event)) return null;
+      const colour = colourIdOf(event);
+      const seen = link.googleColorId;
+      link.googleColorId = colour;
+      if (seen !== undefined && seen === colour) return null;
+      const googleUpdated = updatedOf(event) ?? "";
+      if (appCategoryId !== null && !(googleUpdated > appUpdated)) return null;
+      const sorted = sortByColour(colour, categories);
+      const current = await this.calendar.getItem(link.itemId);
+      if (current.categoryId === sorted.categoryId && (current.needsCategory === true) === sorted.needsCategory) return null;
+      const next = await this.calendar.updateItem(link.itemId, { categoryId: sorted.categoryId, needsCategory: sorted.needsCategory });
       return next.updated;
     };
 
@@ -227,6 +254,7 @@ export class TwoWaySync {
             newConflicts.push({ at: now.toISOString(), itemId: item.id, loser: "app", data: structuredClone(item) });
             await this.calendar.trashItem(structuredClone(item), "conflict"); // the losing app version, restorable
             link.appUpdated = await applyPull(item.id, event); link.googleUpdated = googleUpdated;
+            link.appUpdated = (await applyColour(link, event, item.updated, item.categoryId)) ?? link.appUpdated;
             pulled += 1;
           }
         } else if (appChanged) {
@@ -235,7 +263,11 @@ export class TwoWaySync {
           updated += 1;
         } else if (googleChanged && event) {
           link.appUpdated = await applyPull(item.id, event); link.googleUpdated = googleUpdated;
+          link.appUpdated = (await applyColour(link, event, item.updated, item.categoryId)) ?? link.appUpdated;
           pulled += 1;
+        } else if (!appChanged && event) {
+          // Nothing else changed, but a Google-created event's colour may not have been sorted yet.
+          link.appUpdated = (await applyColour(link, event, item.updated, item.categoryId)) ?? link.appUpdated;
         }
       } catch (error) {
         if (error instanceof ReconnectRequiredError) return { ...base, reconnect: true, target: target.name, line: formatPushLine({ ...base, reconnect: true, target: target.name }) };
@@ -268,8 +300,11 @@ export class TwoWaySync {
       try {
         const fields = parseEventForPull(event, zone);
         if (!fields) continue;
-        const created = await this.calendar.createItem({ kind: "reminder", title: fields.title, date: fields.date, time: fields.time, timeZone: fields.timeZone, categoryId: categoryExists(fields.categoryId) });
-        links.push({ itemId: created.id, eventId: event.id, calendarId: target.id, googleUpdated: typeof event.updated === "string" ? event.updated : null, appUpdated: created.updated, pendingDelete: false });
+        // A Google-created event is sorted by its colour: exactly one matching category, or none and "needs category".
+        const colour = colourIdOf(event);
+        const sorted = categoryExists(fields.categoryId) !== null ? { categoryId: categoryExists(fields.categoryId), needsCategory: false } : sortByColour(colour, categories);
+        const created = await this.calendar.createItem({ kind: "reminder", title: fields.title, date: fields.date, time: fields.time, timeZone: fields.timeZone, categoryId: sorted.categoryId, needsCategory: sorted.needsCategory });
+        links.push({ itemId: created.id, eventId: event.id, calendarId: target.id, googleUpdated: typeof event.updated === "string" ? event.updated : null, appUpdated: created.updated, pendingDelete: false, googleColorId: colour });
         pulled += 1;
       } catch (error) {
         failures.push({ item: typeof event.summary === "string" ? event.summary : event.id, reason: reason(error) });
