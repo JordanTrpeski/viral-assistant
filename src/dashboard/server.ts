@@ -6,7 +6,7 @@ import { GoogleCalendarConnection, GoogleClientMissingError, ReconnectRequiredEr
 import { CalendarService } from "./calendar/service.js";
 import { emptyEventsDocument, upcomingEvents, validateEventsDocument, type EventsDocument } from "./calendar/events.js";
 import { CalendarSync } from "./calendar/sync.js";
-import { CategoryColoursV2Migration, CategoryDefaultsMigration, ColourSortAllMigration, DeadlineRangeMigration, OrganiseMigration } from "./calendar/migrate.js";
+import { CategoryColoursV2Migration, CategoryDefaultsMigration, ColourSortAllMigration, DeadlineCategoriesMigration, DeadlineRangeMigration, OrganiseMigration } from "./calendar/migrate.js";
 import { registerCalendarAppRoutes } from "./calendar/app-routes.js";
 import { TwoWaySync, emptyConflictsDocument, emptyLinksDocument, validateConflictsDocument, validateLinksDocument, type ConflictsDocument, type LinksDocument } from "./calendar/twoway.js";
 import { JsonDocumentStore } from "./store.js";
@@ -41,6 +41,7 @@ export interface DashboardContext {
   categoryDefaultsMigration: CategoryDefaultsMigration;
   categoryColoursV2Migration: CategoryColoursV2Migration;
   colourSortAllMigration: ColourSortAllMigration;
+  deadlineCategoriesMigration: DeadlineCategoriesMigration;
   calendarLinks: JsonDocumentStore<LinksDocument>;
   calendarConflicts: JsonDocumentStore<ConflictsDocument>;
   twoWaySync: TwoWaySync;
@@ -87,6 +88,7 @@ export function createDashboardContext(options: DashboardOptions): DashboardCont
   const categoryColoursV2Migration = new CategoryColoursV2Migration(calendar.store);
   const colourSortAllMigration = new ColourSortAllMigration(calendar.store, calendarEvents);
   const calendarLinks = new JsonDocumentStore<LinksDocument>(join(calendarDir, "links.json"), validateLinksDocument, emptyLinksDocument);
+  const deadlineCategoriesMigration = new DeadlineCategoriesMigration(calendar.store, calendarEvents, calendarLinks, { clock });
   const calendarConflicts = new JsonDocumentStore<ConflictsDocument>(join(calendarDir, "conflicts.json"), validateConflictsDocument, emptyConflictsDocument);
   const twoWaySync = new TwoWaySync(googleCalendar, calendar, calendarEvents, calendarLinks, calendarConflicts, { clock, zone: async () => (await calendar.getSettings()).timeZone });
   return {
@@ -105,6 +107,7 @@ export function createDashboardContext(options: DashboardOptions): DashboardCont
     categoryDefaultsMigration,
     categoryColoursV2Migration,
     colourSortAllMigration,
+    deadlineCategoriesMigration,
     calendarLinks,
     calendarConflicts,
     twoWaySync,

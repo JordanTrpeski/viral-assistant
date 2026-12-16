@@ -1,6 +1,7 @@
 // Organise Overview: a hero for today, this week as one row per day, and the full month as a six-week grid.
 // Duplicates are collapsed into one row by the server (display only) and marked ×N so no copy is hidden.
 import { formatWeekRange } from "../shared/dates.js";
+import { categoryHex, NO_CATEGORY_COLOUR } from "../shared/category-colours.js";
 import { api, type AppContext } from "./api.js";
 import { loadCategories, pickCategoryControl } from "./cal-common.js";
 import { h } from "./dom.js";
@@ -15,14 +16,11 @@ interface OverviewWeek { start: string; end: string; days: OverviewDay[]; }
 interface OverviewMonthCell { date: string; day: number; inMonth: boolean; today: boolean; entries: OverviewEntry[]; total: number; }
 interface OverviewMonth { month: string; cells: OverviewMonthCell[]; }
 interface OverviewHero { date: string; next: OverviewEntry | null; count: number; }
-interface LegendCategory { id: string; name: string; }
+interface LegendCategory { id: string; name: string; colour: string | null; }
 interface OverviewPage { date: string; hero: OverviewHero; week: OverviewWeek; month: OverviewMonth; categories: LegendCategory[]; }
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-// A stable display colour per category, assigned by position in the category list (the stored colour is a Google
-// colour id, not a CSS colour). Google events and holidays are not category-coloured.
-const CATEGORY_COLOURS = ["#7c3aed", "#0f766e", "#ca8a04", "#b45309", "#be185d", "#0891b2", "#2563eb"];
 
 function weekdayShort(date: string): string {
   const [year, month, day] = date.split("-").map(Number) as [number, number, number];
@@ -36,10 +34,10 @@ function dayMonth(date: string): string {
 }
 
 function entryColour(entry: OverviewEntry, categories: LegendCategory[]): string | null {
-  if (entry.holiday) return null;
-  if (entry.categoryId === null) return "var(--accent)";
-  const index = categories.findIndex((category) => category.id === entry.categoryId);
-  return index >= 0 ? CATEGORY_COLOURS[index % CATEGORY_COLOURS.length]! : "var(--accent)";
+  if (entry.holiday) return null; // Google events/holidays are not category-coloured
+  if (entry.categoryId === null) return NO_CATEGORY_COLOUR; // one neutral colour for no category
+  const category = categories.find((candidate) => candidate.id === entry.categoryId);
+  return category ? categoryHex(category.name, category.colour) : NO_CATEGORY_COLOUR;
 }
 
 function badge(entry: OverviewEntry): string {
@@ -97,8 +95,8 @@ function monthCard(month: OverviewMonth, categories: LegendCategory[]): HTMLElem
       ...WEEKDAYS.map((label) => h("div", { class: "ov-hd" }, label)),
       ...month.cells.map((cell) => monthCell(cell, categories))),
     h("div", { class: "ov-legend" },
-      ...categories.map((category, index) => h("span", {},
-        h("i", { style: `background:${CATEGORY_COLOURS[index % CATEGORY_COLOURS.length]}` }), category.name)),
+      ...categories.map((category) => h("span", {},
+        h("i", { style: `background:${categoryHex(category.name, category.colour)}` }), category.name)),
       h("span", { class: "muted" }, "×N: copies from more than one source")));
 }
 

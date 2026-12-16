@@ -5,7 +5,7 @@ import type { EventsDocument, StoredEvent } from "../src/dashboard/calendar/even
 import { buildOverviewPage } from "../src/dashboard/calendar/overview-page.js";
 
 const TODAY = "2026-12-15"; // a Tuesday
-const CATEGORIES = [{ id: "study", name: "Study" }, { id: "work", name: "Work" }];
+const CATEGORIES = [{ id: "study", name: "Study", colour: "9" }, { id: "work", name: "Work", colour: "7" }];
 
 function item(over: Partial<Item> & Pick<Item, "kind" | "title" | "date">): Item {
   return {

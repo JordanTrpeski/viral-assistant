@@ -8,15 +8,16 @@ import test from "node:test";
 import { CalendarService } from "../src/dashboard/calendar/service.js";
 import { JsonDocumentStore } from "../src/dashboard/store.js";
 import { emptyEventsDocument, validateEventsDocument, type EventsDocument } from "../src/dashboard/calendar/events.js";
+import { emptyLinksDocument, validateLinksDocument, type LinksDocument } from "../src/dashboard/calendar/twoway.js";
 import {
-  CategoryColoursV2Migration, CategoryDefaultsMigration, ColourSortAllMigration, DeadlineRangeMigration, OrganiseMigration
+  CategoryColoursV2Migration, CategoryDefaultsMigration, ColourSortAllMigration, DeadlineCategoriesMigration, DeadlineRangeMigration, OrganiseMigration
 } from "../src/dashboard/calendar/migrate.js";
 import {
   calendarStartupMigrations, runCalendarMigrations, type MigrationLog, type StartupMigration
 } from "../src/dashboard/calendar/startup-migrations.js";
 
 /** A calendar store seeded with only the three old migrations and three categories (Study=1, Personal=3, Work=7). */
-async function seededStore(dir: string): Promise<{ service: CalendarService; events: JsonDocumentStore<EventsDocument> }> {
+async function seededStore(dir: string): Promise<{ service: CalendarService; events: JsonDocumentStore<EventsDocument>; links: JsonDocumentStore<LinksDocument> }> {
   const service = new CalendarService(join(dir, "store.json"));
   await service.store.update((draft) => {
     draft.categories = [
@@ -27,17 +28,19 @@ async function seededStore(dir: string): Promise<{ service: CalendarService; eve
     draft.migrations = ["organise-v1", "deadline-range-v1", "categories-defaults-v1"];
   });
   const events = new JsonDocumentStore<EventsDocument>(join(dir, "events.json"), validateEventsDocument, emptyEventsDocument);
-  return { service, events };
+  const links = new JsonDocumentStore<LinksDocument>(join(dir, "links.json"), validateLinksDocument, emptyLinksDocument);
+  return { service, events, links };
 }
 
-/** The five real migrations wired against a seeded store, as cli.ts wires them. */
-function startupList(service: CalendarService, events: JsonDocumentStore<EventsDocument>, dir: string): StartupMigration[] {
+/** The six real migrations wired against a seeded store, as cli.ts wires them. */
+function startupList(service: CalendarService, events: JsonDocumentStore<EventsDocument>, links: JsonDocumentStore<LinksDocument>, dir: string): StartupMigration[] {
   return calendarStartupMigrations({
     organise: new OrganiseMigration(service.store, { dashboardReminders: join(dir, "r.json"), organiseItems: join(dir, "o.json"), exported: join(dir, "e.json") }),
     deadline: new DeadlineRangeMigration(service.store),
     categoryDefaults: new CategoryDefaultsMigration(service.store),
     categoryColoursV2: new CategoryColoursV2Migration(service.store),
-    colourSortAll: new ColourSortAllMigration(service.store, events)
+    colourSortAll: new ColourSortAllMigration(service.store, events),
+    deadlineCategories: new DeadlineCategoriesMigration(service.store, events, links)
   });
 }
 
@@ -50,33 +53,34 @@ function capturingLog(): { log: MigrationLog; info: string[]; error: string[] } 
 test("startup: a store with only the three old migrations runs categories-colours-v2 and categories-sort-all-v1", async () => {
   const dir = await mkdtemp(join(tmpdir(), "viral-startup-mig-"));
   try {
-    const { service, events } = await seededStore(dir);
+    const { service, events, links } = await seededStore(dir);
     const { log, info, error } = capturingLog();
-    const outcomes = await runCalendarMigrations(startupList(service, events, dir), log);
+    const outcomes = await runCalendarMigrations(startupList(service, events, links, dir), log);
 
     assert.deepEqual(error, [], "no migration failed");
     assert.deepEqual(outcomes.map((outcome) => `${outcome.name}:${outcome.status}`), [
       "organise-v1:already", "deadline-range-v1:already", "categories-defaults-v1:already",
-      "categories-colours-v2:applied", "categories-sort-all-v1:applied"
-    ], "the two newer migrations run; the three old ones report already applied, in order");
+      "categories-colours-v2:applied", "categories-sort-all-v1:applied", "categories-deadlines-v1:applied"
+    ], "the newer migrations run; the three old ones report already applied, in order");
     assert.deepEqual(info, [
       "[calendar] organise-v1: already applied",
       "[calendar] deadline-range-v1: already applied",
       "[calendar] categories-defaults-v1: already applied",
       "[calendar] categories-colours-v2: Study 1 → 9, Personal 3 → 6",
-      "[calendar] categories-sort-all-v1: sorted 0, needs category 0, manual kept 0"
+      "[calendar] categories-sort-all-v1: sorted 0, needs category 0, manual kept 0",
+      "[calendar] categories-deadlines-v1: sorted 0, needs category 0"
     ], "exactly one line per migration, including the already-applied ones");
 
     const stored = await service.store.read();
-    assert.deepEqual(stored.migrations, ["organise-v1", "deadline-range-v1", "categories-defaults-v1", "categories-colours-v2", "categories-sort-all-v1"]);
+    assert.deepEqual(stored.migrations, ["organise-v1", "deadline-range-v1", "categories-defaults-v1", "categories-colours-v2", "categories-sort-all-v1", "categories-deadlines-v1"]);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
 test("startup: categories-colours-v2 sets Study to 9 and Personal to 6 and changes no other category", async () => {
   const dir = await mkdtemp(join(tmpdir(), "viral-startup-mig-"));
   try {
-    const { service, events } = await seededStore(dir);
-    await runCalendarMigrations(startupList(service, events, dir), capturingLog().log);
+    const { service, events, links } = await seededStore(dir);
+    await runCalendarMigrations(startupList(service, events, links, dir), capturingLog().log);
     const categories = await service.listCategories();
     assert.equal(categories.find((category) => category.name === "Study")!.colour, "9");
     assert.equal(categories.find((category) => category.name === "Personal")!.colour, "6");
@@ -87,12 +91,12 @@ test("startup: categories-colours-v2 sets Study to 9 and Personal to 6 and chang
 test("startup: each migration runs once; a second startup logs 'already applied' and changes nothing", async () => {
   const dir = await mkdtemp(join(tmpdir(), "viral-startup-mig-"));
   try {
-    const { service, events } = await seededStore(dir);
-    await runCalendarMigrations(startupList(service, events, dir), capturingLog().log);
+    const { service, events, links } = await seededStore(dir);
+    await runCalendarMigrations(startupList(service, events, links, dir), capturingLog().log);
     const afterFirst = await service.store.read();
 
     const second = capturingLog();
-    const outcomes = await runCalendarMigrations(startupList(service, events, dir), second.log);
+    const outcomes = await runCalendarMigrations(startupList(service, events, links, dir), second.log);
 
     assert.deepEqual(second.error, []);
     assert.ok(outcomes.every((outcome) => outcome.status === "already"), "every migration is already applied on the second run");
@@ -101,7 +105,8 @@ test("startup: each migration runs once; a second startup logs 'already applied'
       "[calendar] deadline-range-v1: already applied",
       "[calendar] categories-defaults-v1: already applied",
       "[calendar] categories-colours-v2: already applied",
-      "[calendar] categories-sort-all-v1: already applied"
+      "[calendar] categories-sort-all-v1: already applied",
+      "[calendar] categories-deadlines-v1: already applied"
     ]);
     const afterSecond = await service.store.read();
     assert.deepEqual(afterSecond.migrations, afterFirst.migrations, "the migrations list is unchanged");

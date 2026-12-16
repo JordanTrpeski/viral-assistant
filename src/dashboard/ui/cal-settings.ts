@@ -1,6 +1,7 @@
 // Organise Settings (phase 4): the Google connection (moved here from the old Calendar setup page), the
 // calendar list with per-calendar show/hide and highlight (display-only, stored locally), and the default time
 // zone. No writes to Google.
+import { categoryHex, GOOGLE_EVENT_COLOURS, lockedColourId } from "../shared/category-colours.js";
 import { api, save, type AppContext } from "./api.js";
 import { h } from "./dom.js";
 
@@ -8,7 +9,6 @@ interface GoogleStatus { clientPresent: boolean; connected: boolean; account: st
 interface SyncResult { line: string; readOnly?: string; reconnect: boolean; lastSync: string | null; }
 interface WriteTarget { writeCalendarId: string | null; writable: { id: string; name: string }[]; }
 interface Category { id: string; name: string; colour: string | null; }
-type Palette = Record<string, { background: string; foreground: string }>;
 interface PrefRow { id: string; name: string; readOnly: boolean; highlight: boolean; hidden: boolean; }
 interface CalendarSettings { timeZone: string; allDayReminderTime: string; trashDays: number; }
 
@@ -77,24 +77,21 @@ export async function renderCalendarSettings(container: HTMLElement, context: Ap
     if (target.writeCalendarId) (targetSelect as HTMLSelectElement).value = target.writeCalendarId;
     targetSelect.addEventListener("change", () => save(context, () => api("PATCH", "/api/calendar/google/write-target", { writeCalendarId: (targetSelect as HTMLSelectElement).value || null })));
     children.push(h("div", { class: "panel" }, h("h3", {}, "Push target"), h("p", { class: "muted small" }, "Timed items are pushed only to this writable calendar. Defaults to \"Viral test\"; never the primary."), h("div", { class: "addbar" }, targetSelect)));
+  }
 
-    // --- Category colours from Google's palette --------------------------
-    const coloursResult = await api<{ colours?: Palette; reconnect?: boolean }>("GET", "/api/calendar/google/colours");
-    const palette = coloursResult.colours ?? {};
-    const categories = await api<Category[]>("GET", "/api/calendar/categories");
+  // --- Category colours (locked, app-owned) ------------------------------
+  // Colours are fixed by the app and match Google's palette; they are no longer editable here. Each category shows
+  // a read-only swatch of its locked colour. Shown whether or not Google is connected.
+  const categories = await api<Category[]>("GET", "/api/calendar/categories");
+  if (categories.length) {
     const colourRows = categories.map((category) => {
-      const select = h("select", {}, h("option", { value: "" }, "Google default"), ...Object.keys(palette).map((id) => h("option", { value: id }, `Colour ${id}`)));
-      if (category.colour) (select as HTMLSelectElement).value = category.colour;
-      const swatch = h("span", { class: "swatch", style: `background:${category.colour && palette[category.colour] ? palette[category.colour]!.background : "transparent"}` });
-      select.addEventListener("change", () => {
-        const value = (select as HTMLSelectElement).value || null;
-        swatch.setAttribute("style", `background:${value && palette[value] ? palette[value]!.background : "transparent"}`);
-        void api("PATCH", `/api/calendar/categories/${encodeURIComponent(category.id)}/colour`, { colour: value });
-      });
-      return h("tr", {}, h("td", {}, category.name), h("td", {}, swatch), h("td", {}, select));
+      const colourId = lockedColourId(category.name, category.colour);
+      const swatch = h("span", { class: "swatch", style: `background:${categoryHex(category.name, category.colour)}` });
+      const label = colourId && GOOGLE_EVENT_COLOURS[colourId] ? `${GOOGLE_EVENT_COLOURS[colourId]!.name} (${colourId})` : "No colour";
+      return h("tr", {}, h("td", {}, category.name), h("td", {}, swatch), h("td", { class: "muted" }, label));
     });
     children.push(h("div", { class: "panel" }, h("h3", {}, "Category colours"),
-      h("p", { class: "muted small" }, Object.keys(palette).length ? "Pushed events use their category's colour. Google owns the colour only if you change it in Google; the next push overwrites it." : "Colours load from Google once connected with write access."),
+      h("p", { class: "muted small" }, "The app sets these colours and they match Google's palette. A pushed item uses its category's colour."),
       h("table", { class: "grid-table" }, h("tbody", {}, ...colourRows))));
   }
 

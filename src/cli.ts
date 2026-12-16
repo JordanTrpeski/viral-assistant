@@ -242,7 +242,8 @@ async function main(): Promise<void> {
         deadline: dashboardContext.deadlineMigration,
         categoryDefaults: dashboardContext.categoryDefaultsMigration,
         categoryColoursV2: dashboardContext.categoryColoursV2Migration,
-        colourSortAll: dashboardContext.colourSortAllMigration
+        colourSortAll: dashboardContext.colourSortAllMigration,
+        deadlineCategories: dashboardContext.deadlineCategoriesMigration
       }), { info: (line) => console.log(line), error: (line) => console.error(line) });
       try {
         if (!(await dashboardContext.googleCalendar.status()).connected) return;

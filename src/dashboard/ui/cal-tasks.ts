@@ -35,6 +35,8 @@ export async function renderCalendarTasks(container: HTMLElement, context: AppCo
     await save(context, () => api("POST", "/api/calendar/items", {
       kind: "task", title: text, date: day, dueDate: day,
       categoryId: where.categoryId, subcategoryId: where.subcategoryId,
+      // Every deadline should carry a category; if none was chosen, flag it so it shows under "needs category".
+      needsCategory: where.categoryId === null,
       allDay: timeValue === "", time: timeValue === "" ? null : timeValue,
       priority: (priority as HTMLSelectElement).value,
       // Deadlines carry no lead-time reminders: category default lead times apply to Events only (phase 7).

@@ -3,7 +3,7 @@
 // always confirms every migration was considered. Pure orchestration over the migration objects; tests build them
 // against temp stores. See docs/design/calendar-v2.md and docs/build/phases.md.
 import type {
-  CategoryColoursV2Migration, CategoryDefaultsMigration, ColourSortAllMigration, DeadlineRangeMigration, OrganiseMigration
+  CategoryColoursV2Migration, CategoryDefaultsMigration, ColourSortAllMigration, DeadlineCategoriesMigration, DeadlineRangeMigration, OrganiseMigration
 } from "./migrate.js";
 
 /** One migration as the runner sees it: its recorded id and a run() reporting whether it was already done and what it did. */
@@ -30,13 +30,15 @@ export function calendarStartupMigrations(migrations: {
   categoryDefaults: CategoryDefaultsMigration;
   categoryColoursV2: CategoryColoursV2Migration;
   colourSortAll: ColourSortAllMigration;
+  deadlineCategories: DeadlineCategoriesMigration;
 }): StartupMigration[] {
   return [
     { name: "organise-v1", run: async () => { const r = await migrations.organise.run(); return { alreadyDone: r.alreadyDone, summary: `migrated ${r.reminders} reminders, ${r.tasks} tasks, ${r.exported} exported` }; } },
     { name: "deadline-range-v1", run: async () => { const r = await migrations.deadline.run(); return { alreadyDone: r.alreadyDone, summary: `collapsed ${r.touched} deadline date range(s)` }; } },
     { name: "categories-defaults-v1", run: async () => { const r = await migrations.categoryDefaults.run(); return { alreadyDone: r.alreadyDone, summary: `added ${r.addedSubcategories} General subcategories, set ${r.setColours} colours` }; } },
     { name: "categories-colours-v2", run: async () => { const r = await migrations.categoryColoursV2.run(); return { alreadyDone: r.alreadyDone, summary: r.changes.length ? r.changes.map((change) => `${change.name} ${change.from ?? "default"} → ${change.to}`).join(", ") : "no change needed" }; } },
-    { name: "categories-sort-all-v1", run: async () => { const r = await migrations.colourSortAll.run(); return { alreadyDone: r.alreadyDone, summary: `sorted ${r.sorted}, needs category ${r.needsCategory}, manual kept ${r.manual}` }; } }
+    { name: "categories-sort-all-v1", run: async () => { const r = await migrations.colourSortAll.run(); return { alreadyDone: r.alreadyDone, summary: `sorted ${r.sorted}, needs category ${r.needsCategory}, manual kept ${r.manual}` }; } },
+    { name: "categories-deadlines-v1", run: async () => { const r = await migrations.deadlineCategories.run(); return { alreadyDone: r.alreadyDone, summary: `sorted ${r.sorted}, needs category ${r.needsCategory}` }; } }
   ];
 }
 

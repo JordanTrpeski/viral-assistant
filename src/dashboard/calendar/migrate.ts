@@ -9,13 +9,15 @@ import { localIsoDate, type IsoDate } from "../shared/dates.js";
 import { writeJsonAtomic, type JsonDocumentStore, type StoreFileSystem } from "../store.js";
 import type { CalendarDocument, Category, Item, ItemStatus, Priority } from "./model.js";
 import type { EventsDocument, StoredEvent } from "./events.js";
-import { applyEventColour } from "./colour-sort.js";
+import type { LinksDocument } from "./twoway.js";
+import { applyEventColour, sortByColour } from "./colour-sort.js";
 
 export const ORGANISE_V1 = "organise-v1";
 export const DEADLINE_RANGE_V1 = "deadline-range-v1";
 export const CATEGORIES_DEFAULTS_V1 = "categories-defaults-v1";
 export const CATEGORIES_COLOURS_V2 = "categories-colours-v2";
 export const CATEGORIES_SORT_ALL_V1 = "categories-sort-all-v1";
+export const CATEGORIES_DEADLINES_V1 = "categories-deadlines-v1";
 const timePattern = /^\d{2}:\d{2}$/;
 const PRIORITIES = new Set<Priority>(["low", "normal", "high"]);
 
@@ -294,6 +296,62 @@ export class ColourSortAllMigration {
       counts = result.counts;
     });
     await this.calendarStore.update((draft) => { if (!draft.migrations.includes(CATEGORIES_SORT_ALL_V1)) draft.migrations.push(CATEGORIES_SORT_ALL_V1); });
+    return { alreadyDone: false, ...counts };
+  }
+}
+
+/**
+ * categories-deadlines-v1: give every uncategorised deadline (an app item of kind "task" with no category) a
+ * category derived from the colour of its linked Google event — the colour it was pushed with, or whatever colour
+ * it now carries in Google. Exactly one matching category is assigned; no match, or a deadline that was never
+ * pushed (no linked colour), is marked "needs category". A deadline that already has a category (set by hand) is
+ * never touched. `updated` is bumped so the existing push path carries the colour to Google on the next push;
+ * nothing is written to Google here.
+ */
+export interface DeadlineCategoryCounts { sorted: number; needsCategory: number; }
+
+/** Pure: assigns deadline categories from a precomputed itemId → linked-event colour id map. Mutates document.items. */
+export function applyDeadlineCategories(document: CalendarDocument, colourByItemId: Map<string, string | null>, now: string): DeadlineCategoryCounts {
+  const counts: DeadlineCategoryCounts = { sorted: 0, needsCategory: 0 };
+  for (const item of document.items) {
+    if (item.kind !== "task" || item.categoryId !== null) continue; // only uncategorised deadlines; never overwrite a set category
+    const sort = sortByColour(colourByItemId.get(item.id) ?? null, document.categories);
+    if (sort.categoryId !== null) { item.categoryId = sort.categoryId; delete item.needsCategory; counts.sorted += 1; }
+    else { item.needsCategory = true; counts.needsCategory += 1; }
+    item.updated = now;
+  }
+  return counts;
+}
+
+/** Runs {@link applyDeadlineCategories} once, recorded in the calendar store, safe to re-run. */
+export class DeadlineCategoriesMigration {
+  private readonly clock: () => Date;
+  constructor(
+    private readonly calendarStore: JsonDocumentStore<CalendarDocument>,
+    private readonly eventsStore: JsonDocumentStore<EventsDocument>,
+    private readonly linksStore: JsonDocumentStore<LinksDocument>,
+    options: { clock?: () => Date } = {}
+  ) {
+    this.clock = options.clock ?? (() => new Date());
+  }
+  async run(): Promise<{ alreadyDone: boolean } & DeadlineCategoryCounts> {
+    const current = await this.calendarStore.read();
+    if (current.migrations.includes(CATEGORIES_DEADLINES_V1)) return { alreadyDone: true, sorted: 0, needsCategory: 0 };
+    const events = await this.eventsStore.read();
+    const links = await this.linksStore.read();
+    // itemId → the colour of its linked Google event (the stored event's colorId, else the link's last-seen colour).
+    const colourByEvent = new Map(events.events.map((event) => [`${event.calendarId}\u0000${event.eventId}`, event.colorId ?? null]));
+    const colourByItem = new Map<string, string | null>();
+    for (const link of links.links) {
+      const key = `${link.calendarId}\u0000${link.eventId}`;
+      colourByItem.set(link.itemId, colourByEvent.has(key) ? colourByEvent.get(key)! : (link.googleColorId ?? null));
+    }
+    const now = this.clock().toISOString();
+    let counts: DeadlineCategoryCounts = { sorted: 0, needsCategory: 0 };
+    await this.calendarStore.update((draft) => {
+      counts = applyDeadlineCategories(draft, colourByItem, now);
+      if (!draft.migrations.includes(CATEGORIES_DEADLINES_V1)) draft.migrations.push(CATEGORIES_DEADLINES_V1);
+    });
     return { alreadyDone: false, ...counts };
   }
 }

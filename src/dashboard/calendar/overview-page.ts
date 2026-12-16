@@ -45,7 +45,7 @@ export interface OverviewHero {
   /** Deduplicated number of entries today. */
   count: number;
 }
-export interface OverviewLegendCategory { id: string; name: string; }
+export interface OverviewLegendCategory { id: string; name: string; colour: string | null; }
 export interface OverviewPage {
   date: IsoDate;
   hero: OverviewHero;
@@ -126,7 +126,7 @@ export interface OverviewInput {
   nowTime: string;
   items: Item[];
   events: EventsDocument;
-  categories: { id: string; name: string }[];
+  categories: { id: string; name: string; colour: string | null }[];
   ownedEventIds?: Set<string>;
 }
 
@@ -165,6 +165,6 @@ export function buildOverviewPage(input: OverviewInput): OverviewPage {
     hero: { date: input.today, next: heroNext(todayEntries, input.nowTime), count: todayEntries.length },
     week,
     month: month_,
-    categories: input.categories.map((category) => ({ id: category.id, name: category.name }))
+    categories: input.categories.map((category) => ({ id: category.id, name: category.name, colour: category.colour }))
   };
 }
