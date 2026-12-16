@@ -22,6 +22,7 @@ import { ObjectiveRefiner } from "./efficiency/refinement.js";
 import { consoleReader, refineInteractively } from "./cli/interactive.js";
 import { loadDashboardConfig } from "./dashboard/config.js";
 import { createDashboardContext, startDashboardServer } from "./dashboard/server.js";
+import { calendarStartupMigrations, runCalendarMigrations } from "./dashboard/calendar/startup-migrations.js";
 
 const root = resolve(process.env.VIRAL_ROOT ?? process.cwd());
 const command = process.argv[2];
@@ -234,22 +235,15 @@ async function main(): Promise<void> {
     // Phase 4: one-off migration of the old data into the new calendar store. Runs once (recorded in the store),
     // safe to re-run, and never fatal. Then phase 3: one read-only sync when Google is connected.
     void (async () => {
-      try {
-        const migration = await dashboardContext.calendarMigration.run();
-        if (!migration.alreadyDone) console.log(`[calendar] migrated old data: ${migration.reminders} reminders, ${migration.tasks} tasks, ${migration.exported} exported.`);
-        // Phase 5b: collapse old deadline date ranges to a single due date (once, recorded in the store).
-        const deadlines = await dashboardContext.deadlineMigration.run();
-        if (!deadlines.alreadyDone) console.log(`[calendar] collapsed ${deadlines.touched} deadline date range(s) to a single due date.`);
-        // Category defaults: a "General" subcategory where a category has none, and a default colour where it is still null (once, recorded).
-        const categoryDefaults = await dashboardContext.categoryDefaultsMigration.run();
-        if (!categoryDefaults.alreadyDone) console.log(`[calendar] categories-defaults-v1: added ${categoryDefaults.addedSubcategories} General subcategories, set ${categoryDefaults.setColours} colours`);
-        // categories-colours-v2: Study → Blueberry (9), Personal → Tangerine (6), once. Google changes only on the next push.
-        const colours = await dashboardContext.categoryColoursV2Migration.run();
-        if (!colours.alreadyDone) console.log(`[calendar] categories-colours-v2: ${colours.changes.length ? colours.changes.map((change) => `${change.name} ${change.from ?? "default"} → ${change.to}`).join(", ") : "no change needed"}`);
-        // categories-sort-all-v1: re-sort existing Google events on every read calendar by colour, once. Manual categories kept; nothing written to Google.
-        const sortAll = await dashboardContext.colourSortAllMigration.run();
-        if (!sortAll.alreadyDone) console.log(`[calendar] categories-sort-all-v1: sorted ${sortAll.sorted}, needs category ${sortAll.needsCategory}, manual kept ${sortAll.manual}`);
-      } catch (error) { console.error(`[calendar] migration failed: ${(error as Error).message}`); }
+      // Every pending calendar migration runs here, in order, each isolated (a failure in one never skips the rest)
+      // and logging exactly one line — including "already applied" — so the startup output always shows all of them.
+      await runCalendarMigrations(calendarStartupMigrations({
+        organise: dashboardContext.calendarMigration,
+        deadline: dashboardContext.deadlineMigration,
+        categoryDefaults: dashboardContext.categoryDefaultsMigration,
+        categoryColoursV2: dashboardContext.categoryColoursV2Migration,
+        colourSortAll: dashboardContext.colourSortAllMigration
+      }), { info: (line) => console.log(line), error: (line) => console.error(line) });
       try {
         if (!(await dashboardContext.googleCalendar.status()).connected) return;
         const result = await dashboardContext.calendarSync.syncAll();
