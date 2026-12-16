@@ -4,10 +4,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { sortByColour, colourIdOf } from "../src/dashboard/calendar/colour-sort.js";
-import { emptyEventsDocument, validateEventsDocument, type EventFetchRequest, type EventFetchResult, type EventsDocument } from "../src/dashboard/calendar/events.js";
+import { sortByColour, colourIdOf, applyEventColour } from "../src/dashboard/calendar/colour-sort.js";
+import { emptyEventsDocument, validateEventsDocument, type EventFetchRequest, type EventFetchResult, type EventsDocument, type StoredEvent } from "../src/dashboard/calendar/events.js";
 import type { GoogleCalendar, WriteResult } from "../src/dashboard/calendar/google.js";
-import { applyCategoryColoursV2, CATEGORIES_COLOURS_V2, CategoryColoursV2Migration } from "../src/dashboard/calendar/migrate.js";
+import { applyCategoryColoursV2, applyColourSortAll, CATEGORIES_COLOURS_V2, CATEGORIES_SORT_ALL_V1, CategoryColoursV2Migration, ColourSortAllMigration } from "../src/dashboard/calendar/migrate.js";
 import { emptyCalendarDocument, type Category } from "../src/dashboard/calendar/model.js";
 import { CalendarService } from "../src/dashboard/calendar/service.js";
 import { CalendarSync } from "../src/dashboard/calendar/sync.js";
@@ -239,13 +239,14 @@ test("picking a category clears needs category and does not touch Google until t
   } finally { await rm(h.dir, { recursive: true, force: true }); }
 });
 
-// ---- read-only calendars ------------------------------------------------------------------------------------
+// ---- all calendars the app reads (read-only included) -------------------------------------------------------
 
-test("read-only calendars: their events keep no colour and are never categorised; the target's events keep colorId", async () => {
+test("all read calendars: read-only events keep their colorId and are sorted by colour, without creating any items", async () => {
   const dir = await mkdtemp(join(tmpdir(), "viral-colour-ro-"));
   try {
     const service = new CalendarService(join(dir, "store.json"));
     for (const entry of sorted) await service.createCategory({ name: entry.name, colour: entry.colour });
+    const study = (await service.listCategories()).find((entry) => entry.name === "Study")!;
     const store = new JsonDocumentStore<EventsDocument>(join(dir, "events.json"), validateEventsDocument, emptyEventsDocument);
     await store.update((draft) => { draft.writeCalendarId = "viral"; draft.calendars = [{ id: "viral", name: "Viral test", colour: null, readOnly: false, syncToken: null }]; });
     const calendars: GoogleCalendar[] = [
@@ -258,10 +259,119 @@ test("read-only calendars: their events keep no colour and are never categorised
       async listCalendars() { return calendars; },
       async fetchEvents(calendarId: string): Promise<EventFetchResult> { return { status: "ok", items: [raw(`${calendarId}-1`)], nextSyncToken: "t", nextPageToken: null }; }
     };
-    await new CalendarSync(source, store, { clock: () => new Date("2027-01-01T00:00:00Z"), zone: () => ZONE }).syncAll();
+    await new CalendarSync(source, store, { clock: () => new Date("2027-01-01T00:00:00Z"), zone: () => ZONE, categories: () => service.listCategories() }).syncAll();
     const stored = (await store.read()).events;
-    assert.equal(stored.find((event) => event.calendarId === "viral")?.colorId, "9", "the target event keeps its colorId");
-    for (const id of ["ro", "work"]) assert.equal("colorId" in stored.find((event) => event.calendarId === id)!, false, `${id}: no colour read`);
-    assert.deepEqual(await service.listItems(), [], "the read-only sync never creates or categorises items");
+    for (const id of ["viral", "ro", "work"]) {
+      const event = stored.find((candidate) => candidate.calendarId === id)!;
+      assert.equal(event.colorId, "9", `${id}: colorId is read on every calendar`);
+      assert.equal(event.categoryId, study.id, `${id}: colorId 9 sorts into Study`);
+      assert.equal(event.needsCategory, undefined, `${id}: a clean match is not "needs category"`);
+    }
+    assert.deepEqual(await service.listItems(), [], "sorting events never creates items (categories live on the event)");
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+// ---- manual categories and the one-time re-sort -------------------------------------------------------------
+
+function ev(calendarId: string, eventId: string, over: Partial<StoredEvent> = {}): StoredEvent {
+  return {
+    calendarId, eventId, title: eventId, allDay: false, start: "2027-02-10T09:00:00+01:00", end: null,
+    date: "2027-02-10", time: "09:00", endTime: null, endDate: null, timeZone: ZONE, status: "confirmed",
+    colour: null, appOwned: false, ...over
+  };
+}
+
+test("applyEventColour: colorId 9 sorts into Study, an unmatched colour needs category, app-owned is cleared, manual is kept", () => {
+  assert.equal(applyEventColour(ev("ro", "a", { colorId: "9" }), sorted).categoryId, "study");
+  assert.equal(applyEventColour(ev("ro", "a", { colorId: "9" }), sorted).needsCategory, undefined);
+
+  const unmatched = applyEventColour(ev("ro", "b", { colorId: "2" }), sorted); // Sage: no category uses it
+  assert.deepEqual([unmatched.categoryId ?? null, unmatched.needsCategory], [null, true]);
+
+  // An app-pushed event's colour came from its category, so it is never colour-sorted; its fields are cleared.
+  const owned = applyEventColour(ev("viral", "g1", { colorId: "9", appOwned: true, categoryId: "study" }), sorted);
+  assert.equal("categoryId" in owned, false, "app-owned events are left out of colour sorting");
+
+  // A hand-set category (People) is preserved even though the colour (9) would sort to Study.
+  const manual = applyEventColour(ev("ro", "c", { colorId: "9", categoryId: "people", manualCategory: true }), sorted);
+  assert.deepEqual([manual.categoryId, manual.manualCategory, manual.needsCategory], ["people", true, undefined]);
+});
+
+test("sync: a category set by hand survives a re-sync even when the Google colour changes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "viral-colour-manual-"));
+  try {
+    const service = new CalendarService(join(dir, "store.json"));
+    for (const entry of sorted) await service.createCategory({ name: entry.name, colour: entry.colour });
+    const study = (await service.listCategories()).find((entry) => entry.name === "Study")!;
+    const people = (await service.listCategories()).find((entry) => entry.name === "People")!;
+    const store = new JsonDocumentStore<EventsDocument>(join(dir, "events.json"), validateEventsDocument, emptyEventsDocument);
+    await store.update((draft) => { draft.calendars = [{ id: "ro", name: "Holidays", colour: null, readOnly: true, syncToken: null }]; });
+    let colour = "9";
+    const source = {
+      async listCalendars(): Promise<GoogleCalendar[]> { return [{ id: "ro", name: "Holidays", accessRole: "reader", primary: false, writable: false, colour: null }]; },
+      async fetchEvents(): Promise<EventFetchResult> {
+        return { status: "ok", items: [{ id: "h1", status: "confirmed", summary: "Holiday", colorId: colour, start: { dateTime: "2027-02-10T09:00:00+01:00" }, end: { dateTime: "2027-02-10T10:00:00+01:00" } }], nextSyncToken: "t", nextPageToken: null };
+      }
+    };
+    const sync = new CalendarSync(source, store, { clock: () => new Date("2027-01-01T00:00:00Z"), zone: () => ZONE, categories: () => service.listCategories() });
+    await sync.syncAll();
+    assert.equal((await store.read()).events[0]?.categoryId, study.id, "first sync sorts colorId 9 into Study");
+
+    // The owner picks People by hand (recorded on the stored event; nothing is written to Google).
+    await store.update((draft) => { const event = draft.events.find((candidate) => candidate.eventId === "h1")!; event.categoryId = people.id; event.manualCategory = true; delete event.needsCategory; });
+
+    // Google recolours the event to 7 (Work). The re-sync must not move it off the hand-set category.
+    colour = "7";
+    await sync.syncAll();
+    const after = (await store.read()).events.find((candidate) => candidate.eventId === "h1")!;
+    assert.deepEqual([after.categoryId, after.manualCategory], [people.id, true], "the hand-set category is kept");
+    assert.equal(after.colorId, "7", "the new colour is still stored");
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("categories-sort-all-v1: re-sorts read-only events by colour, skips a manual one, and runs once", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "viral-colour-sortall-"));
+  try {
+    const service = new CalendarService(join(dir, "store.json"));
+    for (const entry of sorted) await service.createCategory({ name: entry.name, colour: entry.colour });
+    const study = (await service.listCategories()).find((entry) => entry.name === "Study")!;
+    const personal = (await service.listCategories()).find((entry) => entry.name === "Personal")!;
+    const events = new JsonDocumentStore<EventsDocument>(join(dir, "events.json"), validateEventsDocument, emptyEventsDocument);
+    await events.update((draft) => {
+      draft.calendars = [{ id: "ro", name: "Holidays", colour: null, readOnly: true, syncToken: null }];
+      draft.events = [
+        ev("ro", "a", { colorId: "9" }),                                           // → Study
+        ev("ro", "b", { colorId: "2" }),                                           // Sage: no match → needs category
+        ev("ro", "c", { colorId: "9", categoryId: personal.id, manualCategory: true }), // hand-set → kept, not re-sorted
+        ev("viral", "d", { colorId: "9", appOwned: true, categoryId: study.id })    // app-owned → untouched
+      ];
+    });
+    const migration = new ColourSortAllMigration(service.store, events);
+    const first = await migration.run();
+    assert.equal(first.alreadyDone, false);
+    assert.deepEqual([first.sorted, first.needsCategory, first.manual], [1, 1, 1]);
+
+    const stored = (await events.read()).events;
+    assert.equal(stored.find((event) => event.eventId === "a")!.categoryId, study.id, "colorId 9 sorted into Study");
+    const needs = stored.find((event) => event.eventId === "b")!;
+    assert.deepEqual([needs.categoryId ?? null, needs.needsCategory], [null, true], "an unmatched colour needs a category");
+    const manual = stored.find((event) => event.eventId === "c")!;
+    assert.deepEqual([manual.categoryId, manual.manualCategory], [personal.id, true], "the hand-set category is not re-sorted");
+    assert.equal(stored.find((event) => event.eventId === "d")!.categoryId, study.id, "the app-owned event is left alone");
+
+    const second = await migration.run();
+    assert.equal(second.alreadyDone, true, "the migration runs only once");
+    assert.ok((await service.store.read()).migrations.includes(CATEGORIES_SORT_ALL_V1), "it is recorded in the store");
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("applyColourSortAll: pure, counts match and app-owned events are excluded", () => {
+  const result = applyColourSortAll([
+    ev("ro", "a", { colorId: "9" }),
+    ev("ro", "b", { colorId: "6" }),
+    ev("ro", "c", { colorId: "99" }),
+    ev("viral", "d", { colorId: "9", appOwned: true })
+  ], sorted);
+  assert.deepEqual(result.counts, { sorted: 2, needsCategory: 1, manual: 0 });
+  assert.equal(result.events.find((event) => event.eventId === "d")!.appOwned, true);
 });

@@ -246,6 +246,9 @@ async function main(): Promise<void> {
         // categories-colours-v2: Study → Blueberry (9), Personal → Tangerine (6), once. Google changes only on the next push.
         const colours = await dashboardContext.categoryColoursV2Migration.run();
         if (!colours.alreadyDone) console.log(`[calendar] categories-colours-v2: ${colours.changes.length ? colours.changes.map((change) => `${change.name} ${change.from ?? "default"} → ${change.to}`).join(", ") : "no change needed"}`);
+        // categories-sort-all-v1: re-sort existing Google events on every read calendar by colour, once. Manual categories kept; nothing written to Google.
+        const sortAll = await dashboardContext.colourSortAllMigration.run();
+        if (!sortAll.alreadyDone) console.log(`[calendar] categories-sort-all-v1: sorted ${sortAll.sorted}, needs category ${sortAll.needsCategory}, manual kept ${sortAll.manual}`);
       } catch (error) { console.error(`[calendar] migration failed: ${(error as Error).message}`); }
       try {
         if (!(await dashboardContext.googleCalendar.status()).connected) return;

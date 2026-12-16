@@ -4,7 +4,8 @@
 // writes to Google. See docs/design/calendar-v2.md and docs/build/phases.md.
 import type { JsonDocumentStore } from "../store.js";
 import { ReconnectRequiredError, type GoogleCalendar } from "./google.js";
-import { resolveTarget } from "./twoway.js";
+import { applyEventColour } from "./colour-sort.js";
+import type { Category } from "./model.js";
 import {
   parseGoogleEvent,
   type EventFetchRequest, type EventFetchResult, type EventsDocument, type StoredEvent, type SyncedCalendar
@@ -64,11 +65,14 @@ export interface CalendarSyncOptions {
   clock?: () => Date;
   /** The IANA zone the local wall clock is computed in (the phase-2 settings default). */
   zone: () => string | Promise<string>;
+  /** The categories to sort events into by colour (from the calendar store). */
+  categories: () => Category[] | Promise<Category[]>;
 }
 
 export class CalendarSync {
   private readonly clock: () => Date;
   private readonly zone: () => string | Promise<string>;
+  private readonly categories: () => Category[] | Promise<Category[]>;
 
   constructor(
     private readonly source: EventSource,
@@ -77,11 +81,13 @@ export class CalendarSync {
   ) {
     this.clock = options.clock ?? (() => new Date());
     this.zone = options.zone;
+    this.categories = options.categories;
   }
 
   async syncAll(): Promise<SyncResult> {
     const now = this.clock();
     const zone = await this.zone();
+    const categories = await this.categories();
     const timeMin = new Date(now.getTime() - DAYS_BACK * dayMs).toISOString();
     const timeMax = new Date(now.getTime() + DAYS_AHEAD * dayMs).toISOString();
 
@@ -93,10 +99,15 @@ export class CalendarSync {
     }
 
     const document = await this.store.read();
-    // Only the writable target's events keep their own colorId; read-only calendars are never sorted by colour.
-    const targetId = resolveTarget(document)?.id ?? null;
     const previousTokens = new Map(document.calendars.map((calendar) => [calendar.id, calendar.syncToken]));
     const previousMeta = new Map(document.calendars.map((calendar) => [calendar.id, calendar]));
+    // A category set by hand survives a re-sync: keep the previous (manual category, id) by calendar+event so the
+    // freshly parsed event can carry it, rather than being re-sorted from its colour.
+    const previousManual = new Map(
+      document.events
+        .filter((event) => event.manualCategory === true)
+        .map((event) => [`${event.calendarId}\u0000${event.eventId}`, event.categoryId ?? null] as const)
+    );
     let events = document.events.slice();
     const nextCalendars: SyncedCalendar[] = [];
     const failures: SyncFailure[] = [];
@@ -115,12 +126,12 @@ export class CalendarSync {
           if (fetched.gone) throw new Error("Google asked for a resync twice");
         }
 
-        const context = { calendarId: calendar.id, colour: calendar.colour, zone, readColour: calendar.id === targetId && calendar.writable };
+        const context = { calendarId: calendar.id, colour: calendar.colour, zone };
         const fresh: StoredEvent[] = [];
         const cancelled: string[] = [];
         for (const raw of fetched.items) {
           const parsed = parseGoogleEvent(raw, context);
-          if (parsed.kind === "event") fresh.push(parsed.event);
+          if (parsed.kind === "event") fresh.push(sortEvent(parsed.event, previousManual, categories));
           else if (parsed.kind === "cancelled") cancelled.push(parsed.eventId);
         }
 
@@ -181,6 +192,16 @@ export class CalendarSync {
       return { gone: false, items, nextSyncToken: result.nextSyncToken };
     }
   }
+}
+
+/**
+ * Sorts a freshly parsed event by its colour. A category set by hand previously (looked up by calendar+event) is
+ * re-seeded onto the fresh event so {@link applyEventColour} preserves it instead of re-sorting from the colour.
+ */
+function sortEvent(event: StoredEvent, previousManual: Map<string, string | null>, categories: Category[]): StoredEvent {
+  const manual = previousManual.get(`${event.calendarId}\u0000${event.eventId}`);
+  const seeded = manual !== undefined ? { ...event, manualCategory: true, categoryId: manual } : event;
+  return applyEventColour(seeded, categories);
 }
 
 function reconnectResult(): SyncResult {

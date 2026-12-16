@@ -43,7 +43,7 @@ function seedEvent(calendarId: string, eventId: string, over: Partial<StoredEven
 }
 
 function newSync(store: JsonDocumentStore<EventsDocument>, source: EventSource): CalendarSync {
-  return new CalendarSync(source, store, { clock: CLOCK, zone: () => ZONE });
+  return new CalendarSync(source, store, { clock: CLOCK, zone: () => ZONE, categories: () => [] });
 }
 
 // ---- tests --------------------------------------------------------------------------------------------------

@@ -7,12 +7,15 @@ import { randomUUID } from "node:crypto";
 import * as nodeFs from "node:fs/promises";
 import { localIsoDate, type IsoDate } from "../shared/dates.js";
 import { writeJsonAtomic, type JsonDocumentStore, type StoreFileSystem } from "../store.js";
-import type { CalendarDocument, Item, ItemStatus, Priority } from "./model.js";
+import type { CalendarDocument, Category, Item, ItemStatus, Priority } from "./model.js";
+import type { EventsDocument, StoredEvent } from "./events.js";
+import { applyEventColour } from "./colour-sort.js";
 
 export const ORGANISE_V1 = "organise-v1";
 export const DEADLINE_RANGE_V1 = "deadline-range-v1";
 export const CATEGORIES_DEFAULTS_V1 = "categories-defaults-v1";
 export const CATEGORIES_COLOURS_V2 = "categories-colours-v2";
+export const CATEGORIES_SORT_ALL_V1 = "categories-sort-all-v1";
 const timePattern = /^\d{2}:\d{2}$/;
 const PRIORITIES = new Set<Priority>(["low", "normal", "high"]);
 
@@ -249,6 +252,49 @@ export class CategoryColoursV2Migration {
       if (!draft.migrations.includes(CATEGORIES_COLOURS_V2)) draft.migrations.push(CATEGORIES_COLOURS_V2);
     });
     return { alreadyDone: false, changes };
+  }
+}
+
+/**
+ * categories-sort-all-v1: one-time re-sort of every Google-created event already in events.json by its current
+ * colour, on every calendar the app reads (not just the writable target). A category set by hand is skipped
+ * (kept), and app-pushed events are left alone. Nothing is written to Google. The ongoing sync sorts the same way,
+ * so this only catches up events stored before the rule covered read-only calendars.
+ */
+export interface SortAllCounts { sorted: number; needsCategory: number; manual: number; }
+
+/** Pure: re-sorts the events by colour, preserving manual categories and leaving app-owned events untouched. */
+export function applyColourSortAll(events: readonly StoredEvent[], categories: readonly Category[]): { events: StoredEvent[]; counts: SortAllCounts } {
+  const counts: SortAllCounts = { sorted: 0, needsCategory: 0, manual: 0 };
+  const next = events.map((event) => {
+    if (event.appOwned) return event;
+    const result = applyEventColour(event, categories);
+    if (result.manualCategory === true) counts.manual += 1;
+    else if (result.needsCategory === true) counts.needsCategory += 1;
+    else if (result.categoryId != null) counts.sorted += 1;
+    return result;
+  });
+  return { events: next, counts };
+}
+
+/** Runs {@link applyColourSortAll} once, recorded in the calendar store, safe to re-run. */
+export class ColourSortAllMigration {
+  constructor(
+    private readonly calendarStore: JsonDocumentStore<CalendarDocument>,
+    private readonly eventsStore: JsonDocumentStore<EventsDocument>
+  ) {}
+  async run(): Promise<{ alreadyDone: boolean } & SortAllCounts> {
+    const current = await this.calendarStore.read();
+    if (current.migrations.includes(CATEGORIES_SORT_ALL_V1)) return { alreadyDone: true, sorted: 0, needsCategory: 0, manual: 0 };
+    const categories = current.categories;
+    let counts: SortAllCounts = { sorted: 0, needsCategory: 0, manual: 0 };
+    await this.eventsStore.update((draft) => {
+      const result = applyColourSortAll(draft.events, categories);
+      draft.events = result.events;
+      counts = result.counts;
+    });
+    await this.calendarStore.update((draft) => { if (!draft.migrations.includes(CATEGORIES_SORT_ALL_V1)) draft.migrations.push(CATEGORIES_SORT_ALL_V1); });
+    return { alreadyDone: false, ...counts };
   }
 }
 
